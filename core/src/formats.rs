@@ -155,7 +155,42 @@ pub fn prepare(root: &Path, id: &str) -> Result<Option<String>> {
     ))
 }
 
-pub fn launch(game: &SteamGame, id: &str) -> Result<()> {
+// Older Protontricks needs a manifest name when Steam splits appinfo.vdf.
+#[cfg(target_os = "linux")]
+fn prefix_proton(root: &Path, appid: u32, games: &[SteamGame]) -> Option<String> {
+    if root.join("appcache/appinfo.vdf").exists() || !root.join("appcache/appinfo").is_dir() {
+        return None;
+    }
+    let mut prefixes = crate::steam::discover_library_folders(root)
+        .ok()?
+        .into_iter()
+        .map(|lib| lib.join(format!("steamapps/compatdata/{appid}/config_info")))
+        .filter_map(|p| p.canonicalize().ok());
+    let file = prefixes.next()?;
+    if prefixes.any(|p| p != file) {
+        return None;
+    }
+    let config = fs::read_to_string(file).ok()?;
+    let fonts = Path::new(config.lines().nth(1)?);
+    if !fonts.ends_with("files/share/fonts") {
+        return None;
+    }
+    let tool = fonts.ancestors().nth(3)?;
+    let proton = games.iter().find(|g| {
+        g.name.starts_with("Proton ")
+            && Path::new(&g.install_path) == tool
+            && tool.join("proton").is_file()
+    })?;
+    Some(proton.name.clone())
+}
+
+pub fn launch(
+    game: &SteamGame,
+    id: &str,
+    _root: Option<&Path>,
+    _games: &[SteamGame],
+    _settings: &Path,
+) -> Result<()> {
     let invalid =
         || PatchVaultError::InvalidInput("Installer missing or modified. Prepare it again.".into());
     let receipt = &game
@@ -196,6 +231,27 @@ pub fn launch(game: &SteamGame, id: &str) -> Result<()> {
     }
     let path = root.join(rel).canonicalize()?;
     check_pe(&path)?;
+    // Setup Factory accepts /S when enabled by the publisher. Other EXEs use
+    // incompatible flags. Never apply these switches to arbitrary imports.
+    let unattended = matches!(&receipt.download, Some(crate::models::PatchDownload::DirectUrl {url,..})
+        if url.starts_with("https://kaguraserver.com/KaguraGames/EN/patch/"))
+        && has_marker(&path, "Setup Factory Runtime")?;
+    let mut helper = None::<std::path::PathBuf>;
+    #[cfg(target_os = "linux")]
+    if unattended && game.appid == 1933660 {
+        const DIGEST: &str = "ef78cac8e459f08943860097cb06f266f211798d36d550c8dd59fab5ee4cc379";
+        let accepted =
+            fs::read_to_string(_settings.join("demons-roots-eula.sha256")).unwrap_or_default();
+        if accepted.trim() == DIGEST
+            && receipt
+                .files
+                .iter()
+                .any(|f| f.relative_path == rel && f.installed_sha256.as_deref() == Some(DIGEST))
+        {
+            helper =
+                Some(std::env::current_exe()?.with_file_name("demons.exe")).filter(|p| p.is_file());
+        }
+    }
     #[cfg(windows)]
     let mut command = Command::new(&path);
     #[cfg(not(windows))]
@@ -224,16 +280,21 @@ pub fn launch(game: &SteamGame, id: &str) -> Result<()> {
             ]);
             flatpak
         };
-        cmd.args(["--no-term", "--appid", &game.appid.to_string()])
-            .arg(&path);
+        #[cfg(target_os = "linux")]
+        if std::env::var_os("PROTON_VERSION").is_none() {
+            if let Some(version) = _root.and_then(|root| prefix_proton(root, game.appid, _games)) {
+                cmd.env("PROTON_VERSION", version);
+            }
+        }
+        cmd.args(["--no-term", "--appid", &game.appid.to_string()]);
+        if let Some(exe) = &helper {
+            cmd.arg(exe).arg(&path).arg(root);
+        } else {
+            cmd.arg(&path);
+        }
         cmd
     };
-    // Setup Factory accepts /S when enabled by the publisher. Other EXEs use
-    // incompatible flags. Never apply these switches to arbitrary imports.
-    let unattended = matches!(&receipt.download, Some(crate::models::PatchDownload::DirectUrl {url,..})
-        if url.starts_with("https://kaguraserver.com/KaguraGames/EN/patch/"))
-        && has_marker(&path, "Setup Factory Runtime")?;
-    if unattended {
+    if unattended && helper.is_none() {
         command.args(["/S", "/W"]);
     }
     let mut child = command
@@ -266,4 +327,36 @@ pub fn launch(game: &SteamGame, id: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn split_cache_uses_exact_prefix_tool_manifest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let apps = root.join("steamapps");
+    let tool = apps.join("common/Proton 9.0 (Beta)");
+    let data = apps.join("compatdata/1933660");
+    fs::create_dir_all(&tool).unwrap();
+    fs::create_dir_all(&data).unwrap();
+    fs::create_dir_all(root.join("appcache/appinfo")).unwrap();
+    fs::write(tool.join("proton"), "").unwrap();
+    fs::write(
+        apps.join("appmanifest_12.acf"),
+        r#""AppState" { "appid" "12" "name" "Proton 9.0" "installdir" "Proton 9.0 (Beta)" }"#,
+    )
+    .unwrap();
+    fs::write(
+        data.join("config_info"),
+        format!("9.0-203\n{}/files/share/fonts/\n", tool.display()),
+    )
+    .unwrap();
+    let games = crate::steam::scan_installed_games(root).unwrap();
+    assert_eq!(
+        prefix_proton(root, 1933660, &games).as_deref(),
+        Some("Proton 9.0")
+    );
+    assert_eq!(prefix_proton(root, 123, &games), None);
+    fs::write(root.join("appcache/appinfo.vdf"), "").unwrap();
+    assert_eq!(prefix_proton(root, 1933660, &games), None);
 }

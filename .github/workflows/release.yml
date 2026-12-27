@@ -60,10 +60,13 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
 
+      - name: Install MinGW for the Proton installer helper
+        run: sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
       - name: Build Decky Loader plugin zip
         run: |
           chmod +x artifacts/linux/patchvault-core
           mkdir -p plugins/decky/bin
+          x86_64-w64-mingw32-gcc -Os -Wall -s -municode core/helpers/demons.c -o plugins/decky/bin/demons.exe
           cp artifacts/linux/patchvault-core plugins/decky/bin/patchvault-core
           cd plugins/decky
           pnpm install --frozen-lockfile

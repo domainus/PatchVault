@@ -24,6 +24,7 @@ Steam publisher metadata and VNDB can independently identify Shiravune titles. P
 
 In Decky Gaming Mode, **Download and run installer** opens Firefox for Kagura titles. Install the Firefox Flatpak and Protontricks first. Complete any publisher verification yourself. PatchVault temporarily enables desktop accessibility to read the official product tab and restores its previous setting. It accepts one game-specific English installer from the publisher’s download server. Choosing this action authorizes running that installer, which may display its own wizard. For Kagura English Setup Factory downloads PatchVault requests silent installation. The publisher must enable it in the installer. Review the edition and back up your saves first. Use the browser import option if the title, site layout or language differs.
 
+**Demons Roots EN v1.03 on Decky.** After reviewing and accepting Kagura’s license, you can opt into background setup for the exact installer tested here. Save its SHA-256 digest in `demons-roots-eula.sha256` in PatchVault’s Decky settings directory. Remove the file to revoke consent. The helper only runs for Steam app 1933660 and the official English file with digest `ef78cac8e459f08943860097cb06f266f211798d36d550c8dd59fab5ee4cc379`. It checks that the wizard points to the same directory as Steam. Other versions require a separate review. The installer still creates windows under Proton, so keep Steam awake until setup finishes.
 
 For Kagura Games, Denpasoft, JAST USA, MangaGamer and Johren, a publisher link can lead to a product, search, or account page. A site link alone does not confirm that a patch exists. Use **Open browser** on the publisher row or paste an HTTPS link under **Import** and select **Open browser**. Complete the browser check or sign in there, then save the patch to Downloads. Your browser uses its own cookies. PatchVault does not read them.
 
@@ -88,6 +89,7 @@ cargo build --release
 # 2. Stage binary & build Decky Loader plugin
 mkdir -p plugins/decky/bin
 cp target/release/patchvault-core plugins/decky/bin/patchvault-core
+x86_64-w64-mingw32-gcc -Os -Wall -s -municode core/helpers/demons.c -o plugins/decky/bin/demons.exe
 (cd plugins/decky && pnpm install && pnpm run typecheck && pnpm run build)
 
 # 3. Stage binary & build Millennium v3 (.star) plugin

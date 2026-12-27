@@ -447,9 +447,10 @@ fn dispatch_rpc(
         "launch_installer" => {
             let appid = req_u32(&params, "appid")?;
             let id = req_str(&params, "patch_id")?;
-            let (_,games)=resolve_games(storage,steam_override)?;
-            let game=games.iter().find(|g|g.appid==appid).ok_or_else(||PatchVaultError::NotFound("Game unavailable".into()))?;
-            formats::launch(game,&id)?;
+            let (root, games) = resolve_games(storage, steam_override)?;
+            let game = games.iter().find(|g| g.appid == appid)
+                .ok_or_else(|| PatchVaultError::NotFound("Game unavailable".into()))?;
+            formats::launch(game, &id, root.as_deref(), &games, &storage.data_dir)?;
             Ok(json!(true))
         }
 
