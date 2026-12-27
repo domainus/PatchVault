@@ -350,6 +350,12 @@ pub fn discover(storage: &Storage, game: &SteamGame, refresh: bool) -> Result<Di
                 _ => (),
             }
         }
+        if game.appid == 5056390 {
+            match crate::fakku::discover(game) {
+                Ok(p) => report.patches.insert(0,p),
+                Err(_) => report.warnings.push("Could not verify FAKKU's Windows patch link.".into()),
+            }
+        }
         report.portals.retain(|link| {
             !report
                 .patches

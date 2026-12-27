@@ -195,27 +195,33 @@ def check(base):
     with zipfile.ZipFile(bundle, "w") as package:
         package.write(setup, "setup.exe")
         package.write(data, "setup.bin")
-    # Identifying Setup Factory alone must never enable silent execution.
-    factory = base / "factory.exe"
-    factory.write_bytes(setup.read_bytes().ljust(1404142, b"\0") + "Setup Factory Runtime".encode("utf-16-le"))
-    item = rpc("install_local", path=str(factory))
-    rpc("launch_installer", patch_id=item["patch_id"])
-    assert args.read_text().splitlines()[-1].endswith("factory.exe")
-    args.unlink()
-    saved = game / ".patchvault/receipts" / (item["patch_id"] + ".json")
-    entry = json.loads(saved.read_text())
-    entry["download"] = dict(kind="direct_url", url="https://kaguraserver.com/KaguraGames/EN/patch/Example/Example.exe")
-    saved.write_text(json.dumps(entry))
-    rpc("launch_installer", patch_id=item["patch_id"])
-    assert args.read_text().splitlines()[-2:] == ["/S", "/W"]
-    args.unlink()
-    rpc("uninstall_patch", patch_id=item["patch_id"])
-    print("Silent Setup Factory flags limited to Kagura English downloads")
+    # Installer selection depends on the engine, not the game or publisher.
+    dest = "Z:" + str(game).replace("/", "\\")
+    for kind, signature, flags in [
+        ("factory", "Setup Factory Runtime".encode("utf-16-le"), ["/S", "/W"]),
+        ("inno", b"Inno Setup Setup Data (6.2.2)", ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/DIR=" + dest]),
+        ("nsis", b"\xef\xbe\xad\xdeNullsoftInst", ["/S", "/D=" + dest]),
+    ]:
+        installer = base / (kind + ".exe")
+        installer.write_bytes(setup.read_bytes().ljust(1404142, b"\0") + signature)
+        item = rpc("install_local", path=str(installer))
+        rpc("launch_installer", patch_id=item["patch_id"])
+        assert args.read_text().splitlines()[4:] == flags
+        args.unlink()
+        rpc("launch_installer", patch_id=item["patch_id"], manual=True)
+        assert args.read_text().splitlines()[-1].endswith(installer.name)
+        args.unlink()
+        rpc("uninstall_patch", patch_id=item["patch_id"])
+        print(kind, "background flags and manual override passed")
     visual = base / "vpatch.exe"
     visual.write_bytes(
         setup.read_bytes() + "Created with Visual Patch".encode("utf-16-le")
     )
-    for payload in [setup, bundle, visual]:
+    finder = base / "finder.zip"
+    with zipfile.ZipFile(finder, "w") as package:
+        package.write(setup, "Game-Setup.exe")
+        package.writestr("__MACOSX/._Game-Setup.exe", b"\x00\x05\x16\x07")
+    for payload in [setup, bundle, visual, finder]:
         marker = game / "installed.dat"
         receipt = rpc(
             "install_local",
@@ -230,6 +236,8 @@ def check(base):
             and not args.exists()
         )
         assert (exe.parent == game) == (payload == visual)
+        if payload == finder:
+            assert exe.name == "Game-Setup.exe" and not (exe.parent / "__MACOSX").exists()
         if payload == bundle:
             assert (exe.parent / "setup.bin").read_bytes() == data.read_bytes()
         assert not rpc("scan_library")["games"][0]["installed_patches"][0][

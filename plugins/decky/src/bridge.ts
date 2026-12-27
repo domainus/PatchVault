@@ -31,7 +31,7 @@ const rpcInstallLocal = callable<
   [appid: number, path: string, name?: string],
   InstallReceipt
 >("install_local");
-const rpcLaunchInstaller = callable<[appid: number, patch_id: string], boolean>("launch_installer");
+const rpcLaunchInstaller = callable<[appid: number, patch_id: string, manual: boolean], boolean>("launch_installer");
 const rpcUninstallPatch = callable<[appid: number, patch_id: string], InstallReceipt>(
   "uninstall_patch"
 );
@@ -75,7 +75,7 @@ export const deckyBridge: PatchVaultBridge = {
   installPatch: (appid, patchId) => rpcInstallPatch(appid, patchId),
   installUrl: (appid, url) => rpcInstallUrl(appid, url),
   installLocal: (appid, path, name) => rpcInstallLocal(appid, path, name),
-  launchInstaller: (appid, patchId) => rpcLaunchInstaller(appid, patchId),
+  launchInstaller: (appid, patchId, manual = false) => rpcLaunchInstaller(appid, patchId, manual),
   uninstallPatch: (appid, patchId) => rpcUninstallPatch(appid, patchId),
   checkUpdates: (appid, refresh = true) => rpcCheckUpdates(appid, refresh),
   updatePatch: (appid, patchId) => rpcUpdatePatch(appid, patchId),

@@ -165,7 +165,7 @@ class Plugin:
         payload = json.dumps({"method": method, "params": params or {}}).encode("utf-8")
 
         env = self._session_env()
-        if method == "launch_installer" and params and params.get("appid") == 2901150:
+        if method == "launch_installer" and params and not params.get("manual"):
             env["PATCHVAULT_PROMPT"] = str(self._prompt)
 
         proc = await asyncio.create_subprocess_exec(
@@ -224,13 +224,14 @@ class Plugin:
         decky.logger.info(f"Installing local patch {path} for appid {appid}")
         return await self._rpc("install_local", {"appid": appid, "path": path, "name": name})
 
-    async def launch_installer(self, appid: int, patch_id: str) -> bool:
+    async def launch_installer(self, appid: int, patch_id: str, manual: bool = False) -> bool:
         args = {"appid": appid, "patch_id": patch_id}
-        if appid != 2901150:
-            return await self._rpc("launch_installer", args)
         if getattr(self, "_prompt", None):
             raise RuntimeError("An installer is already running.")
+        if manual:
+            return await self._rpc("launch_installer", dict(args, manual=True))
         with tempfile.TemporaryDirectory(dir=self._data_dir(), prefix="setup-") as folder:
+            self._prompt_appid = appid
             self._prompt = Path(folder)
             try:
                 return await self._rpc("launch_installer", args)
@@ -239,7 +240,7 @@ class Plugin:
 
     async def setup_license(self, appid: int, session: str, answer: str) -> Optional[Dict[str, str]]:
         folder = getattr(self, "_prompt", None)
-        if appid != 2901150 or not folder or not (folder / "license.txt").is_file():
+        if not folder or appid != self._prompt_appid or not (folder / "license.txt").is_file():
             return None
         if (folder / "accepted").exists() or (folder / "declined").exists():
             return None

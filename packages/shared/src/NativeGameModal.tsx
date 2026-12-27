@@ -107,7 +107,7 @@ export const GamePatchModal: React.FC<{
   const [license, setLicense] = useState<{session: string; text: string} | null>(null);
   useEffect(() => {
     const check = controller.bridge.setupLicense;
-    if (!check || appid !== 2901150 || license || !busy?.toLowerCase().includes("install")) return;
+    if (!check || license || !busy?.toLowerCase().includes("install")) return;
     let active = true;
     const timer = setInterval(async () => {
       const prompt = await check(appid, "", "").catch(() => null);
@@ -361,7 +361,7 @@ export const GamePatchModal: React.FC<{
           <div className="pv-scroll" ref={scroll}>
             {license ? (
               <section>
-                <div className="pv-title">Kagura Games · License agreement</div>
+                <div className="pv-title">Installer license agreement</div>
                 <div style={{whiteSpace: "pre-wrap"}}>{license.text}</div>
                 <Focusable className="pv-actions" flow-children="horizontal">
                   <DialogButton onClick={() => answerLicense("declined")}>Decline</DialogButton>
@@ -444,7 +444,7 @@ export const GamePatchModal: React.FC<{
                           )}
                           {ready && (
                             <div className="pv-note">
-                              Patch installation has not been verified.
+                              Installation unverified. Use Open wizard to review setup options.
                             </div>
                           )}
                           {upd && !ready && !hasUpd && <div className="pv-note">{upd.reason}</div>}
@@ -492,6 +492,14 @@ export const GamePatchModal: React.FC<{
                                 >
                                   {inst.installer_verified ? "Run again" : "Run installer"}
                                 </DialogButtonPrimary>
+                              )}
+                              {inst.receipt.installer && (
+                                <DialogButton disabled={!!busy || inst.state === "files_modified"}
+                                  onClick={() => run("Opening wizard…", async () => {
+                                    await controller.bridge.launchInstaller(appid, receipt.patch_id, true);
+                                  })}>
+                                  Open wizard
+                                </DialogButton>
                               )}
                               {(hasUpd || (!inst.receipt.detected && inst.state !== "healthy")) && (
                                 <DialogButtonPrimary
@@ -619,7 +627,7 @@ export const GamePatchModal: React.FC<{
                     {controller.bridge.installKagura && !installed.length && !conflict && !searching &&
                       portals.some((p) => p.publisher === "Kagura Games") && (
                       <PatchRow label="Kagura Games · English patch"
-                        description="Complete the browser check in Firefox. PatchVault will download the official installer and open it in this game's Proton prefix."
+                        description="Complete the browser check in Firefox. PatchVault will download the installer and run supported setups in the background."
                         childrenLayout="below">
                         <DialogButtonPrimary disabled={!!busy} onClick={() =>
                           run("Verifying and downloading the patch…", async () => {

@@ -66,7 +66,7 @@ jobs:
         run: |
           chmod +x artifacts/linux/patchvault-core
           mkdir -p plugins/decky/bin
-          x86_64-w64-mingw32-gcc -Os -Wall -s -municode core/helpers/demons.c -o plugins/decky/bin/demons.exe
+          x86_64-w64-mingw32-gcc -Os -Wall -s -municode core/helpers/installer.c -o plugins/decky/bin/installer.exe
           cp artifacts/linux/patchvault-core plugins/decky/bin/patchvault-core
           cd plugins/decky
           pnpm install --frozen-lockfile

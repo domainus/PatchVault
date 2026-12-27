@@ -10,6 +10,7 @@ plugins/millennium/.millennium/
 # Staged release binaries (built by cargo / CI)
 plugins/decky/bin/patchvault-core*
 plugins/decky/bin/demons.exe
+plugins/decky/bin/installer.exe
 plugins/millennium/resources/bin/patchvault-core*
 
 # OS / Editor

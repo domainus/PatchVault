@@ -37,7 +37,7 @@ export const millenniumBridge: PatchVaultBridge = {
   installUrl: (appid, url) => invokeCore<InstallReceipt>("install_url", { appid, url }),
   installLocal: (appid, path, name) =>
     invokeCore<InstallReceipt>("install_local", { appid, path, name }),
-  launchInstaller: (appid, patchId) => invokeCore<boolean>("launch_installer", { appid, patch_id: patchId }),
+  launchInstaller: (appid, patchId, manual = false) => invokeCore<boolean>("launch_installer", { appid, patch_id: patchId, manual }),
   uninstallPatch: (appid, patchId) =>
     invokeCore<InstallReceipt>("uninstall_patch", { appid, patch_id: patchId }),
   checkUpdates: (appid, refresh = true) =>

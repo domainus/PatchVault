@@ -207,7 +207,7 @@ fn run_yoru(steam: &Path, games: &[SteamGame], game: &SteamGame, exe: &Path) -> 
         .args(["--verb=run", "--"])
         .arg(proton)
         .arg("run")
-        .arg(std::env::current_exe()?.with_file_name("demons.exe"))
+        .arg(std::env::current_exe()?.with_file_name("installer.exe"))
         .arg(exe)
         .arg(&game.install_path)
         .arg(&prompt)
@@ -232,12 +232,40 @@ fn run_yoru(steam: &Path, games: &[SteamGame], game: &SteamGame, exe: &Path) -> 
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Engine {
+    Interactive,
+    Inno,
+    Nsis,
+    Factory,
+}
+
+fn engine(path: &Path) -> Result<Engine> {
+    let mut header = Vec::new();
+    fs::File::open(path)?
+        .take(4 * 1024 * 1024)
+        .read_to_end(&mut header)?;
+    let has = |marker: &[u8]| header.windows(marker.len()).any(|w| w == marker);
+    // Require engine signatures, not filenames such as setup.exe.
+    if has(b"\xef\xbe\xad\xdeNullsoftInst") {
+        return Ok(Engine::Nsis);
+    }
+    if has(b"Inno Setup Setup Data (") || has(b"Inno Setup Messages (") {
+        return Ok(Engine::Inno);
+    }
+    if has_marker(path, "Setup Factory Runtime")? {
+        return Ok(Engine::Factory);
+    }
+    Ok(Engine::Interactive)
+}
+
 pub fn launch(
     game: &SteamGame,
     id: &str,
     _root: Option<&Path>,
     _games: &[SteamGame],
     _settings: &Path,
+    manual: bool,
 ) -> Result<()> {
     let invalid =
         || PatchVaultError::InvalidInput("Installer missing or modified. Prepare it again.".into());
@@ -279,39 +307,29 @@ pub fn launch(
     }
     let path = root.join(rel).canonicalize()?;
     check_pe(&path)?;
-    // Setup Factory accepts /S when enabled by the publisher. Other EXEs use
-    // incompatible flags. Never apply these switches to arbitrary imports.
-    let unattended = matches!(&receipt.download, Some(crate::models::PatchDownload::DirectUrl {url,..})
-        if url.starts_with("https://kaguraserver.com/KaguraGames/EN/patch/"))
-        && has_marker(&path, "Setup Factory Runtime")?;
+    let engine = if manual {
+        Engine::Interactive
+    } else {
+        engine(&path)?
+    };
+    let unattended = engine != Engine::Interactive;
+    let prompt = std::env::var_os("PATCHVAULT_PROMPT");
+    let helper = std::env::current_exe()?.with_file_name("installer.exe");
+    let assisted = cfg!(target_os = "linux")
+        && prompt.is_some()
+        && helper.is_file()
+        && matches!(engine, Engine::Factory | Engine::Nsis);
     #[cfg(target_os = "linux")]
-    if unattended
+    if assisted
+        && engine == Engine::Factory
         && game.appid == 2901150
         && unsafe { libc::geteuid() } != 0
-        && receipt.files.iter().any(|f| {
-            f.relative_path == rel
-                && f.installed_sha256.as_deref()
-                    == Some(YORU_105)
-        })
-        && std::env::var_os("PATCHVAULT_PROMPT").is_some()
+        && receipt
+            .files
+            .iter()
+            .any(|f| f.relative_path == rel && f.installed_sha256.as_deref() == Some(YORU_105))
     {
         return run_yoru(_root.ok_or_else(invalid)?, _games, game, &path);
-    }
-    let mut helper = None::<std::path::PathBuf>;
-    #[cfg(target_os = "linux")]
-    if unattended && game.appid == 1933660 {
-        const DIGEST: &str = "ef78cac8e459f08943860097cb06f266f211798d36d550c8dd59fab5ee4cc379";
-        let accepted =
-            fs::read_to_string(_settings.join("demons-roots-eula.sha256")).unwrap_or_default();
-        if accepted.trim() == DIGEST
-            && receipt
-                .files
-                .iter()
-                .any(|f| f.relative_path == rel && f.installed_sha256.as_deref() == Some(DIGEST))
-        {
-            helper =
-                Some(std::env::current_exe()?.with_file_name("demons.exe")).filter(|p| p.is_file());
-        }
     }
     #[cfg(windows)]
     let mut command = Command::new(&path);
@@ -348,15 +366,60 @@ pub fn launch(
             }
         }
         cmd.args(["--no-term", "--appid", &game.appid.to_string()]);
-        if let Some(exe) = &helper {
-            cmd.arg(exe).arg(&path).arg(root);
+        if assisted {
+            cmd.arg(&helper)
+                .arg(&path)
+                .arg(root)
+                .arg(prompt.as_ref().unwrap());
+            if engine == Engine::Nsis {
+                cmd.arg("nsis");
+            }
+            // Honor the original, digest-specific opt-in without sharing it with any other release.
+            const LEGACY: &str = "ef78cac8e459f08943860097cb06f266f211798d36d550c8dd59fab5ee4cc379";
+            if engine == Engine::Factory
+                && game.appid == 1933660
+                && receipt.files.iter().any(|f| {
+                    f.relative_path == rel && f.installed_sha256.as_deref() == Some(LEGACY)
+                })
+                && fs::read_to_string(_settings.join("demons-roots-eula.sha256"))
+                    .is_ok_and(|s| s.trim() == LEGACY)
+            {
+                cmd.arg("approved");
+            }
         } else {
             cmd.arg(&path);
         }
         cmd
     };
-    if unattended && helper.is_none() {
-        command.args(["/S", "/W"]);
+    #[cfg(windows)]
+    let target = game.install_path.clone();
+    #[cfg(not(windows))]
+    let target = format!(
+        "Z:{}",
+        root.canonicalize()?.to_string_lossy().replace('/', "\\")
+    );
+    if !assisted {
+        match engine {
+            Engine::Inno => {
+                command
+                    .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-"])
+                    .arg(format!("/DIR={target}"));
+            }
+            Engine::Nsis => {
+                command.arg("/S");
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    command.raw_arg(format!("/D={target}"));
+                }
+                #[cfg(not(windows))]
+                command.arg(format!("/D={target}"));
+            }
+            Engine::Factory => {
+                command.args(["/S", "/W"]);
+            }
+            Engine::Interactive => {}
+        }
     }
     let mut child = command
         .current_dir(path.parent().unwrap())
@@ -371,9 +434,16 @@ pub fn launch(
         })?;
     if unattended {
         let status = child.wait()?;
+        if let Some(dir) = prompt {
+            if Path::new(&dir).join("declined").exists() {
+                return Err(PatchVaultError::InvalidInput(
+                    "Installation cancelled.".into(),
+                ));
+            }
+        }
         if !status.success() {
             return Err(PatchVaultError::InvalidInput(format!(
-                "Publisher installer exited with {status}. Check the game before retrying."
+                "Installer exited with {status}. Check the game before using Open wizard."
             )));
         }
         return Ok(());

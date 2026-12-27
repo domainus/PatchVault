@@ -1,4 +1,4 @@
-// The core pins each supported installer by digest. Never send global input.
+// Only handle the verified child of this launch. Never send global input.
 #include <windows.h>
 
 #include <stdio.h>
@@ -7,28 +7,37 @@
 static DWORD launcher;
 static WCHAR *prompt_dir;
 static BOOL prompted;
-static const WCHAR *caption = L"Demons Roots Restoration Patch Setup";
+static BOOL preapproved;
+static BOOL declined;
 
 static BOOL approved(HWND h) {
-  if (!prompt_dir)
-    return TRUE; // The core checked prior consent for Demons Roots.
+  if (preapproved)
+    return TRUE;
   WCHAR file[4096];
   if (!prompted) {
     WCHAR license[32768];
-    if (!GetDlgItemTextW(h, 400, license, 32768) ||
-        !wcsstr(license, L"Yoru ga Kuru!"))
+    int length = SendDlgItemMessageW(h, 400, WM_GETTEXTLENGTH, 0, 0);
+    if (length <= 0 || length >= 32768 ||
+        GetDlgItemTextW(h, 400, license, 32768) != length)
       return FALSE;
-    swprintf(file, 4096, L"%ls\\license.txt", prompt_dir);
+    swprintf(file, 4096, L"%ls\\license.tmp", prompt_dir);
     FILE *out = _wfopen(file, L"wb");
     if (!out)
       return FALSE;
-    fwrite(license, sizeof(WCHAR), wcslen(license), out);
-    fclose(out);
+    size_t written = fwrite(license, sizeof(WCHAR), length, out);
+    if (fclose(out) || written != (size_t)length)
+      return FALSE;
+    WCHAR final[4096];
+    swprintf(final, 4096, L"%ls\\license.txt", prompt_dir);
+    if (!MoveFileW(file, final))
+      return FALSE;
     prompted = TRUE;
   }
   swprintf(file, 4096, L"%ls\\declined", prompt_dir);
-  if (GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES)
-    ExitProcess(9);
+  if (GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES) {
+    declined = TRUE;
+    return FALSE;
+  }
   swprintf(file, 4096, L"%ls\\accepted", prompt_dir);
   return GetFileAttributesW(file) != INVALID_FILE_ATTRIBUTES;
 }
@@ -76,11 +85,10 @@ static BOOL label(HWND h, int id, const WCHAR *name) {
   return GetDlgItemTextW(h, id, text, 128) && !wcscmp(text, name);
 }
 static BOOL CALLBACK inspect(HWND h, LPARAM unused) {
-  WCHAR title[128], path[1024];
+  WCHAR path[1024];
   DWORD pid;
   GetWindowThreadProcessId(h, &pid);
-  if (!IsWindowVisible(h) || !GetWindowTextW(h, title, 128) ||
-      wcscmp(title, caption) || !GetDlgItem(h, 100))
+  if (!IsWindowVisible(h) || !GetDlgItem(h, 100) || !GetDlgItem(h, 102))
     return TRUE;
   if (process ? pid != process : !installer_child(pid))
     return TRUE;
@@ -105,7 +113,7 @@ static BOOL CALLBACK inspect(HWND h, LPARAM unused) {
     SendDlgItemMessageW(h, 602, BM_CLICK, 0, 0);
   } else if (page == 2 && GetDlgItem(h, 801)) {
     GetDlgItemTextW(h, 801, path, 1024);
-    if (prompt_dir && !same_folder(path, game)) {
+    if (!same_folder(path, game)) {
       SetDlgItemTextW(h, 801, game);
       GetDlgItemTextW(h, 801, path, 1024);
     }
@@ -124,14 +132,14 @@ static BOOL CALLBACK inspect(HWND h, LPARAM unused) {
   return FALSE;
 }
 int wmain(int argc, WCHAR **argv) {
-  if (argc != 3 && argc != 4)
+  if (argc != 4 && argc != 5)
     return 2;
   WCHAR *(__cdecl * dos_path)(const char *) = (void *)GetProcAddress(
       GetModuleHandleW(L"kernel32"), "wine_get_dos_file_name");
   if (!dos_path)
     return 3;
   WCHAR *paths[3];
-  for (int i = 0; i < argc - 1; i++) {
+  for (int i = 0; i < 3; i++) {
     char buf[4096];
     if (!WideCharToMultiByte(CP_UTF8, 0, argv[i + 1], -1, buf, sizeof buf, NULL,
                              NULL))
@@ -141,14 +149,14 @@ int wmain(int argc, WCHAR **argv) {
       return 5;
   }
   game = paths[1];
-  if (argc == 4) {
-    prompt_dir = paths[2];
-    caption = L"Yoru ga Kuru Restoration Patch Setup";
-  }
+  prompt_dir = paths[2];
+  preapproved = argc == 5 && !wcscmp(argv[4], L"approved");
+  BOOL nsis = argc == 5 && !wcscmp(argv[4], L"nsis");
   STARTUPINFOW start = {.cb = sizeof(start)};
   PROCESS_INFORMATION pi;
   WCHAR cmd[4096];
-  if (swprintf(cmd, 4096, L"\"%ls\" /S /W", paths[0]) < 0 ||
+  if (swprintf(cmd, 4096, nsis ? L"\"%ls\" /S /D=%ls" : L"\"%ls\" /W", paths[0],
+               game) < 0 ||
       !CreateProcessW(paths[0], cmd, NULL, NULL, FALSE, 0, NULL, NULL, &start,
                       &pi))
     return 6;
@@ -156,12 +164,26 @@ int wmain(int argc, WCHAR **argv) {
   CloseHandle(pi.hThread);
   ULONGLONG deadline = GetTickCount64() + 120000;
   while (WaitForSingleObject(pi.hProcess, 250) == WAIT_TIMEOUT) {
-    if (page < 4 && GetTickCount64() > deadline + (prompted ? 480000 : 0))
-      return 7;
-    EnumWindows(inspect, 0);
+    if (!nsis && page < 4 &&
+        (declined || GetTickCount64() > deadline + (prompted ? 480000 : 0))) {
+      // Stop only this launch, before the wizard reaches the write phase.
+      HANDLE child = OpenProcess(PROCESS_TERMINATE, FALSE, process);
+      if (child) {
+        if (installer_child(process))
+          TerminateProcess(child, ERROR_CANCELLED);
+        CloseHandle(child);
+      }
+      TerminateProcess(pi.hProcess, ERROR_CANCELLED);
+      CloseHandle(pi.hProcess);
+      return declined ? 9 : 7;
+    }
+    if (!nsis)
+      EnumWindows(inspect, 0);
   }
   DWORD status = 1;
   GetExitCodeProcess(pi.hProcess, &status);
   CloseHandle(pi.hProcess);
+  if (nsis)
+    return status;
   return status || page != 5 ? 8 : 0;
 }

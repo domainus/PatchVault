@@ -4,6 +4,7 @@ mod discovery;
 mod downloads;
 mod detection;
 mod formats;
+mod fakku;
 mod error;
 mod installer;
 mod models;
@@ -364,7 +365,7 @@ fn dispatch_rpc(
                 serde_json::from_value(inline.clone())?
             } else {
                 let patch_id = req_str(&params, "patch_id")?;
-                if patch_id.starts_with("auto-") || patch_id.starts_with("nekonyan-") || patch_id.starts_with("shiravune-url-") {
+                if patch_id.starts_with("fakku-") || patch_id.starts_with("auto-") || patch_id.starts_with("nekonyan-") || patch_id.starts_with("shiravune-url-") {
                     discovery::select(storage, game, &patch_id)?
                 } else {
                     storage.load_catalog_cache()?.patches
@@ -450,7 +451,7 @@ fn dispatch_rpc(
             let (root, games) = resolve_games(storage, steam_override)?;
             let game = games.iter().find(|g| g.appid == appid)
                 .ok_or_else(|| PatchVaultError::NotFound("Game unavailable".into()))?;
-            formats::launch(game, &id, root.as_deref(), &games, &storage.data_dir)?;
+            formats::launch(game, &id, root.as_deref(), &games, &storage.data_dir, params["manual"].as_bool().unwrap_or(false))?;
             Ok(json!(true))
         }
 

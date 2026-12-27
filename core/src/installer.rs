@@ -179,6 +179,8 @@ fn install_patch_staged(
             }
         }
     }
+    let fakku = crate::fakku::prepare(game, &extract_dir, stage_root, patch.id.starts_with("fakku-"))?;
+    let extract_dir = if fakku { stage_root.join("overlay") } else { extract_dir };
     let installer = crate::formats::prepare(&extract_dir, &patch.id)?;
     if installer.is_some()
         && (patch.install_rules.archive_subpath.is_some()
@@ -335,7 +337,7 @@ fn install_patch_staged(
             ));
         }
     }
-    if automatic || publisher_zip || neko || detected.is_some() || staged {
+    if fakku || automatic || publisher_zip || neko || detected.is_some() || staged {
         for entry in WalkDir::new(&source_root) {
             let entry = entry.map_err(|e| PatchVaultError::Archive(e.to_string()))?;
             let rel = entry.path().strip_prefix(&source_root).unwrap();
@@ -518,7 +520,9 @@ pub fn uninstall_patch(game: &SteamGame, patch_id: &str) -> Result<InstallReceip
             }
         } else if target.exists() {
             let _ = fs::remove_file(&target);
-            prune_empty_parents(target.parent(), &game_dir);
+            if tracked.relative_path != "patches/uncut.rpa" || !game_dir.join("game/patches.rpe").is_file() {
+                prune_empty_parents(target.parent(), &game_dir);
+            }
         }
     }
 
@@ -811,6 +815,21 @@ pub fn check_patch_update(
         updated_patch: None,
     };
 
+    if receipt.patch_id.starts_with("fakku-") {
+        let Ok(latest) = crate::fakku::discover(game) else {
+            info.reason = "Could not check the FAKKU release".into();
+            return info;
+        };
+        if let (Some(PatchDownload::DirectUrl {url: old,..}), PatchDownload::DirectUrl {url,..}) = (&receipt.download,&latest.download) {
+            if old != url {
+                info.update_available = true;
+                info.latest_version = "New release".into();
+                info.reason = "FAKKU published a new download".into();
+                info.updated_patch = Some(latest);
+                return info;
+            }
+        }
+    }
     if receipt.patch_id.starts_with("nekonyan-") {
         let release = crate::nekonyan::discover(storage, game, false)
             .ok()
@@ -1356,6 +1375,12 @@ fn extract_zip(archive_path: &Path, out_dir: &Path) -> Result<()> {
             .filter(|_| !entry.is_symlink())
             .ok_or_else(|| PatchVaultError::Archive("Unsafe ZIP entry".into()))?;
         let dest = safe_join(out_dir, &rel)?;
+        // Finder's AppleDouble sidecars can carry the same .exe suffix as setup.
+        if rel.starts_with("__MACOSX") && (entry.is_dir()
+            || rel.file_name().is_some_and(|n| n.to_string_lossy().starts_with("._")))
+        {
+            continue;
+        }
         if entry.is_dir() {
             fs::create_dir_all(&dest)?;
         } else {
