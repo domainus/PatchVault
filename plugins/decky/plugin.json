@@ -1,0 +1,11 @@
+{
+  "name": "PatchVault",
+  "author": "PatchVault",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": ["utilities", "patches", "visual-novels", "github"],
+    "description": "Install, manage, and roll back 18+ patches (Shiravune, Kagura Games, JAST USA, feeds) and personal GitHub patches for owned Steam games.",
+    "image": "https://raw.githubusercontent.com/SteamDeckHomebrew/decky-plugin-template/main/assets/logo.png"
+  }
+}

@@ -1,0 +1,37 @@
+[plugin]
+id = "com.patchvault.millennium"
+name = "PatchVault"
+version = "0.1.0"
+author = "PatchVault"
+description = "Install, manage, and roll back 18+ and custom GitHub game patches for owned Steam titles."
+
+[assets]
+resources = ["resources/**/*"]
+
+[backend]
+entry = "backend/main.lua"
+sources = ["backend/**/*.lua"]
+
+[frontend]
+entry = "frontend/index.tsx"
+
+[webkit]
+entry = "webview/preload.ts"
+
+[compiler]
+output_path = "./dist/com.patchvault.millennium.star"
+
+[dev]
+auto_restart = false
+reload_steamui_when = "both"
+
+[inspect]
+depth = 4
+colors = true
+show_hidden = true
+
+[logger]
+padding = 0
+backend_prefix = "PV-BCK"
+frontend_prefix = "PV-FRT"
+webview_prefix = "PV-WEB"

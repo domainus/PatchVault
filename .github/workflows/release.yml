@@ -1,0 +1,96 @@
+name: Build & Release PatchVault
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-core-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: python3 tests/kagura_links.py
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patchvault-core-linux-x64
+          path: target/release/patchvault-core
+
+  build-core-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patchvault-core-windows-x64
+          path: target/release/patchvault-core.exe
+
+  package-plugins:
+    needs: [build-core-linux, build-core-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: patchvault-core-linux-x64
+          path: artifacts/linux
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: patchvault-core-windows-x64
+          path: artifacts/windows
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Build Decky Loader plugin zip
+        run: |
+          chmod +x artifacts/linux/patchvault-core
+          mkdir -p plugins/decky/bin
+          cp artifacts/linux/patchvault-core plugins/decky/bin/patchvault-core
+          cd plugins/decky
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm run build
+          cd ../..
+          mkdir -p release/PatchVault
+          cp plugins/decky/plugin.json plugins/decky/package.json plugins/decky/main.py plugins/decky/kagura.py release/PatchVault/
+          mkdir release/PatchVault/dist
+          cp plugins/decky/dist/index.js release/PatchVault/dist/
+          cp -r plugins/decky/bin release/PatchVault/
+          (cd release && zip -r ../PatchVault-decky.zip PatchVault)
+
+      - name: Build Millennium v3 (.star) plugin
+        run: |
+          mkdir -p plugins/millennium/resources/bin
+          cp artifacts/linux/patchvault-core plugins/millennium/resources/bin/patchvault-core
+          cp artifacts/windows/patchvault-core.exe plugins/millennium/resources/bin/patchvault-core.exe
+          cd plugins/millennium
+          bun install
+          bun run prepare
+          bun run build --release
+          cp dist/com.patchvault.millennium.star ../../PatchVault-millennium.star
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patchvault-release-packages
+          path: |
+            PatchVault-decky.zip
+            PatchVault-millennium.star

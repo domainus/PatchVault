@@ -1,0 +1,24 @@
+# Rust
+/target/
+
+# Node / Bun / pnpm
+node_modules/
+plugins/decky/dist/
+plugins/millennium/dist/
+plugins/millennium/.millennium/
+
+# Staged release binaries (built by cargo / CI)
+plugins/decky/bin/patchvault-core*
+plugins/millennium/resources/bin/patchvault-core*
+
+# OS / Editor
+.DS_Store
+*.log
+
+# Local verification, captures and generated caches
+__pycache__/
+*.pyc
+.ruff_cache/
+/*.mp4
+/*.jpg
+/*-verification.json

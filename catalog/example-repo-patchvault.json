@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "id": "my-custom-vn-18plus",
+  "steam_appid": 1234560,
+  "game_title": "My Visual Novel",
+  "patch_name": "18+ Restoration Patch",
+  "version": "1.0.0",
+  "publisher": "your-github-username",
+  "description": "Drop this patchvault.json in the root of your public GitHub patch repo and tag the repo with topic 'patchvault' for automatic discovery in Decky & Millennium.",
+  "asset_pattern": ".zip",
+  "sha256": null,
+  "tags": ["18+", "github", "custom"],
+  "install_rules": {
+    "archive_subpath": null,
+    "strip_components": null,
+    "target_subdir": null,
+    "delete_files": [],
+    "dll_overrides": [],
+    "launch_options_hint": null
+  }
+}

@@ -1,0 +1,113 @@
+{
+  "$schema": "./schema.json",
+  "schema_version": 1,
+  "name": "PatchVault Starter Catalog",
+  "description": "Template manifest showing Shiravune, Kagura Games, JAST USA, and personal public GitHub patch entries. Host your own copy on GitHub Raw and subscribe to its URL inside PatchVault.",
+  "maintainer": "PatchVault",
+  "updated_at": "2026-12-27T00:00:00Z",
+  "patches": [
+    {
+      "id": "example-kagura-rpgmaker",
+      "steam_appid": 1234560,
+      "game_title": "Example Kagura RPG",
+      "patch_name": "Official Kagura Games 18+ Patch",
+      "version": "1.0",
+      "publisher": "Kagura Games",
+      "source_kind": "kagura_games",
+      "source_label": "Starter Catalog",
+      "description": "Example Kagura Games direct archive patch. PatchVault automatically preserves RPG Maker www/ directories and backs up replaced files.",
+      "homepage": "https://www.kagurafan.com/",
+      "sha256": null,
+      "tags": ["18+", "kagura", "example"],
+      "download": {
+        "kind": "external_portal",
+        "page_url": "https://www.kagurafan.com/",
+        "instructions": "Replace this example with a direct archive URL in your own GitHub feed or import the downloaded ZIP locally.",
+        "requires_account": null
+      },
+      "install_rules": {
+        "archive_subpath": null,
+        "strip_components": null,
+        "target_subdir": null,
+        "delete_files": [],
+        "dll_overrides": []
+      }
+    },
+    {
+      "id": "example-shiravune-johren",
+      "steam_appid": 2345670,
+      "game_title": "Example Shiravune VN",
+      "patch_name": "Official Shiravune / Johren 18+ Patch",
+      "version": "1.0",
+      "publisher": "Shiravune",
+      "source_kind": "shiravune",
+      "source_label": "Starter Catalog",
+      "description": "Example Shiravune patch entry using a signed-in Johren session cookie or direct mirror URL.",
+      "homepage": "https://www.johren.games/",
+      "sha256": null,
+      "tags": ["18+", "shiravune", "johren", "example"],
+      "download": {
+        "kind": "external_portal",
+        "page_url": "https://www.johren.games/",
+        "instructions": "Sign into Johren in Accounts -> Session Cookie or import the patch archive locally.",
+        "requires_account": "johren"
+      },
+      "install_rules": {
+        "archive_subpath": null,
+        "strip_components": null,
+        "target_subdir": null,
+        "delete_files": [],
+        "dll_overrides": []
+      }
+    },
+    {
+      "id": "example-personal-github-patch",
+      "steam_appid": 3456780,
+      "game_title": "Example Personal GitHub Patch",
+      "patch_name": "Custom Uncensor & DLL Hook Patch",
+      "version": "latest",
+      "publisher": "YourGitHubUser",
+      "source_kind": "github_repo",
+      "source_label": "GitHub: your-username/your-game-patch",
+      "description": "Resolves the latest GitHub Release asset automatically and suggests Proton WINEDLLOVERRIDES for proxy DLLs.",
+      "homepage": "https://github.com/your-username/your-game-patch",
+      "tags": ["18+", "github", "custom", "example"],
+      "download": {
+        "kind": "github_release",
+        "owner": "your-username",
+        "repo": "your-game-patch",
+        "tag": null,
+        "asset_name": ".zip"
+      },
+      "install_rules": {
+        "dll_overrides": ["version=n,b"],
+        "launch_options_hint": "WINEDLLOVERRIDES=\"version=n,b\" %command%"
+      }
+    },
+    {
+      "id": "example-english-fan-translation",
+      "steam_appid": 4567890,
+      "game_title": "Example Japanese-Only VN",
+      "patch_name": "English Fan Translation Patch",
+      "version": "2.0.0",
+      "publisher": "Community FanTL",
+      "source_kind": "github_repo",
+      "source_label": "GitHub: fan-tl-team/example-vn-english",
+      "category": "english_translation",
+      "description": "English fan translation patch preserving Unity *_Data/ and BepInEx/ folders with automatic Proton winhttp.dll override hint.",
+      "homepage": "https://github.com/fan-tl-team/example-vn-english",
+      "tags": ["english", "fan-translation", "github", "example"],
+      "download": {
+        "kind": "github_release",
+        "owner": "fan-tl-team",
+        "repo": "example-vn-english",
+        "tag": null,
+        "asset_name": ".zip"
+      },
+      "install_rules": {
+        "dll_overrides": ["winhttp=n,b"],
+        "launch_options_hint": "WINEDLLOVERRIDES=\"winhttp=n,b\" %command%"
+      }
+    }
+  ]
+}

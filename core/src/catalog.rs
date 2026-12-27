@@ -1,0 +1,459 @@
+use crate::config::Storage;
+use crate::error::{PatchVaultError, Result};
+use crate::models::{
+    AccountProvider, CachedCatalog, CatalogFeedDocument, FeedSubscription, GithubRepoSource,
+    GithubUserSource, InstallRules, PatchDownload, PatchEntry, PatchSourceKind, PatchVaultConfig,
+    RepoPatchManifest, SteamGame,
+};
+use crate::publishers::{build_http_client, fetch_jast_account_patches};
+use chrono::Utc;
+use reqwest::blocking::Client;
+use reqwest::header::{ACCEPT, AUTHORIZATION};
+use serde_json::Value;
+
+/// Refresh all configured feeds, GitHub users/repos, and signed-in storefront accounts (e.g. JAST USA).
+pub fn refresh_all_sources(
+    storage: &Storage,
+    config: &PatchVaultConfig,
+    owned_games: &[SteamGame],
+) -> Result<CachedCatalog> {
+    let client = build_http_client()?;
+    let gh_token = storage
+        .find_account(&AccountProvider::Github)?
+        .and_then(|a| a.bearer_token);
+
+    let mut patches: Vec<PatchEntry> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+
+    // 1. Subscribed JSON catalog feeds.
+    for feed in config.feeds.iter().filter(|f| f.enabled) {
+        match fetch_catalog_feed(&client, feed, gh_token.as_deref()) {
+            Ok(mut items) => patches.append(&mut items),
+            Err(e) => warnings.push(format!("Feed '{}' ({}): {e}", feed.name, feed.url)),
+        }
+    }
+
+    // 2. Auto-discover public GitHub repositories from configured users/orgs.
+    for user_src in config.github_users.iter().filter(|u| u.enabled) {
+        match discover_github_user_patches(&client, user_src, gh_token.as_deref(), &mut warnings) {
+            Ok(mut items) => patches.append(&mut items),
+            Err(e) => warnings.push(format!("GitHub user '{}': {e}", user_src.username)),
+        }
+    }
+
+    // 3. Explicit GitHub repositories (`owner/repo`).
+    for repo_src in config.github_repos.iter().filter(|r| r.enabled) {
+        match fetch_github_repo_patch(&client, repo_src, gh_token.as_deref()) {
+            Ok(Some(item)) => patches.push(item),
+            Ok(None) => warnings.push(format!(
+                "GitHub repo '{}/{}': no unique patch asset. Check the release and asset_pattern.",
+                repo_src.owner, repo_src.repo
+            )),
+            Err(e) => warnings.push(format!(
+                "GitHub repo '{}/{}': {e}",
+                repo_src.owner, repo_src.repo
+            )),
+        }
+    }
+
+    // 4. Signed-in JAST USA account library.
+    match fetch_jast_account_patches(storage, owned_games, &config.jast_appid_map) {
+        Ok(mut items) => patches.append(&mut items),
+        Err(e) => warnings.push(format!("JAST USA account sync: {e}")),
+    }
+
+    // Deduplicate by patch id (later sources overwrite earlier with same id).
+    let mut deduped: std::collections::BTreeMap<String, PatchEntry> =
+        std::collections::BTreeMap::new();
+    for p in patches {
+        deduped.insert(p.id.clone(), p);
+    }
+
+    let cached = CachedCatalog {
+        refreshed_at: Some(Utc::now()),
+        patches: deduped.into_values().collect(),
+        warnings,
+    };
+    storage.save_catalog_cache(&cached)?;
+    Ok(cached)
+}
+
+pub fn fetch_catalog_feed(
+    client: &Client,
+    feed: &FeedSubscription,
+    gh_token: Option<&str>,
+) -> Result<Vec<PatchEntry>> {
+    // Support local file:// feeds as well as https:// for testing and offline packs.
+    let doc: CatalogFeedDocument = if let Some(path) = feed.url.strip_prefix("file://") {
+        let raw = std::fs::read_to_string(path)?;
+        serde_json::from_str(&raw)?
+    } else {
+        let mut req = client.get(&feed.url).header(ACCEPT, "application/json");
+        if url::Url::parse(&feed.url).is_ok_and(|u| {
+            u.scheme() == "https"
+                && matches!(
+                    u.host_str(),
+                    Some("github.com" | "api.github.com" | "raw.githubusercontent.com")
+                )
+        }) {
+            if let Some(tok) = gh_token {
+                req = req.header(AUTHORIZATION, format!("Bearer {tok}"));
+            }
+        }
+        let resp = req.send()?;
+        if !resp.status().is_success() {
+            return Err(PatchVaultError::InvalidInput(format!(
+                "HTTP {} fetching feed",
+                resp.status()
+            )));
+        }
+        resp.json()?
+    };
+
+    let mut out = doc.patches;
+    for p in &mut out {
+        if p.source_label.is_empty() {
+            p.source_label = format!("Feed: {}", doc.name);
+        }
+    }
+    Ok(out)
+}
+
+fn github_get_json(client: &Client, url: &str, gh_token: Option<&str>) -> Result<Option<Value>> {
+    let mut req = client
+        .get(url)
+        .header(ACCEPT, "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28");
+    if let Some(tok) = gh_token {
+        req = req.header(AUTHORIZATION, format!("Bearer {tok}"));
+    }
+    let resp = req.send()?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !resp.status().is_success() {
+        return Err(PatchVaultError::InvalidInput(format!(
+            "GitHub API HTTP {} for {url}",
+            resp.status()
+        )));
+    }
+    Ok(Some(resp.json()?))
+}
+
+fn discover_github_user_patches(
+    client: &Client,
+    user_src: &GithubUserSource,
+    gh_token: Option<&str>,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<PatchEntry>> {
+    let mut repos = Vec::new();
+    for page in 1..=100 {
+        let url = format!(
+            "https://api.github.com/users/{}/repos?per_page=100&sort=updated&page={page}",
+            user_src.username
+        );
+        let Some(val) = github_get_json(client, &url, gh_token)? else {
+            return Err(PatchVaultError::NotFound("GitHub user not found".into()));
+        };
+        let items = val.as_array().ok_or_else(|| {
+            PatchVaultError::InvalidInput("Invalid GitHub repository list".into())
+        })?;
+        repos.extend(items.iter().cloned());
+        if items.len() < 100 {
+            break;
+        }
+    }
+    let topic_filter = user_src
+        .topic
+        .as_deref()
+        .map(|t| t.trim().to_ascii_lowercase())
+        .filter(|t| !t.is_empty());
+
+    let mut entries = Vec::new();
+    for repo in repos {
+        let Some(name) = repo.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let topics: Vec<String> = repo
+            .get("topics")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|t| t.as_str().map(|s| s.to_ascii_lowercase()))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        if let Some(ref want_topic) = topic_filter {
+            if !topics.iter().any(|t| t == want_topic) {
+                continue;
+            }
+        } else {
+            // Without an explicit topic, only inspect repos tagged patchvault/steam-patch
+            // or explicitly named as patch projects. Other repos can be subscribed by URL.
+            let likely = topics.iter().any(|t| {
+                matches!(
+                    t.as_str(),
+                    "patchvault"
+                        | "steam-patch"
+                        | "vn-patch"
+                        | "r18-patch"
+                        | "english-patch"
+                        | "fan-translation"
+                        | "restoration-patch"
+                )
+            }) || name.to_ascii_lowercase().ends_with("-patch");
+            if !likely {
+                continue;
+            }
+        }
+
+        let src = GithubRepoSource {
+            owner: user_src.username.clone(),
+            repo: name.to_string(),
+            steam_appid_override: None,
+            enabled: true,
+        };
+        match fetch_github_repo_patch(client, &src, gh_token) {
+            Ok(Some(entry)) => entries.push(entry),
+            Ok(None) => warnings.push(format!(
+                "GitHub {name}: no unique patch asset. Check the release and asset_pattern."
+            )),
+            Err(e) => warnings.push(format!("GitHub {name}: {e}")),
+        }
+    }
+
+    Ok(entries)
+}
+
+/// Fetch patch metadata from a GitHub repository (`patchvault.json` + latest release asset).
+pub fn fetch_github_repo_patch(
+    client: &Client,
+    src: &GithubRepoSource,
+    gh_token: Option<&str>,
+) -> Result<Option<PatchEntry>> {
+    // 1. Check repo metadata for default branch & description.
+    let repo_url = format!("https://api.github.com/repos/{}/{}", src.owner, src.repo);
+    let Some(repo_meta) = github_get_json(client, &repo_url, gh_token)? else {
+        return Ok(None);
+    };
+    let default_branch = repo_meta
+        .get("default_branch")
+        .and_then(|v| v.as_str())
+        .unwrap_or("main");
+    let repo_desc = repo_meta
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    // 2. Try reading `patchvault.json` from default branch.
+    let manifest_url = format!(
+        "https://raw.githubusercontent.com/{}/{}/{}/patchvault.json",
+        src.owner, src.repo, default_branch
+    );
+    let mut mreq = client.get(&manifest_url);
+    if let Some(tok) = gh_token {
+        mreq = mreq.header(AUTHORIZATION, format!("Bearer {tok}"));
+    }
+    let response = mreq.send()?;
+    let manifest: Option<RepoPatchManifest> = if response.status() == reqwest::StatusCode::NOT_FOUND
+    {
+        None
+    } else {
+        Some(response.error_for_status()?.json()?)
+    };
+
+    // 3. Fetch latest release (or first release if prerelease).
+    let latest_url = format!(
+        "https://api.github.com/repos/{}/{}/releases/latest",
+        src.owner, src.repo
+    );
+    let release = match github_get_json(client, &latest_url, gh_token)? {
+        Some(r) => Some(r),
+        None => {
+            let list_url = format!(
+                "https://api.github.com/repos/{}/{}/releases?per_page=1",
+                src.owner, src.repo
+            );
+            github_get_json(client, &list_url, gh_token)?
+                .and_then(|v| v.as_array().and_then(|a| a.first().cloned()))
+        }
+    };
+
+    let (tag, asset_name, download_url, size_bytes) = extract_best_release_asset(
+        release.as_ref(),
+        manifest.as_ref().and_then(|m| m.asset_pattern.as_deref()),
+    );
+
+    if download_url.is_none() {
+        return Ok(None);
+    }
+
+    let id = manifest
+        .as_ref()
+        .and_then(|m| m.id.clone())
+        .unwrap_or_else(|| {
+            format!(
+                "gh-{}-{}",
+                src.owner.to_lowercase(),
+                src.repo.to_lowercase()
+            )
+        });
+    let steam_appid = src
+        .steam_appid_override
+        .or_else(|| manifest.as_ref().and_then(|m| m.steam_appid));
+    let game_title = manifest
+        .as_ref()
+        .map(|m| m.game_title.clone())
+        .unwrap_or_else(|| src.repo.clone());
+    let patch_name = manifest
+        .as_ref()
+        .map(|m| m.patch_name.clone())
+        .unwrap_or_else(|| format!("{} ({})", src.repo, tag.as_deref().unwrap_or("latest")));
+    let version = manifest
+        .as_ref()
+        .and_then(|m| m.version.clone())
+        .or_else(|| tag.clone())
+        .unwrap_or_else(|| "latest".into());
+    let publisher = manifest
+        .as_ref()
+        .and_then(|m| m.publisher.clone())
+        .unwrap_or_else(|| src.owner.clone());
+    let description = manifest
+        .as_ref()
+        .map(|m| m.description.clone())
+        .filter(|d| !d.is_empty())
+        .unwrap_or(repo_desc);
+    let sha256 = manifest.as_ref().and_then(|m| m.sha256.clone());
+    let mut tags = manifest
+        .as_ref()
+        .map(|m| m.tags.clone())
+        .unwrap_or_default();
+    if !tags.iter().any(|t| t == "github") {
+        tags.push("github".into());
+    }
+    let category = manifest.as_ref().and_then(|m| m.category.clone());
+    let install_rules = manifest
+        .map(|m| m.install_rules)
+        .unwrap_or_else(InstallRules::default);
+
+    Ok(Some(PatchEntry {
+        id,
+        steam_appid,
+        game_title,
+        patch_name,
+        version,
+        publisher,
+        source_kind: PatchSourceKind::GithubRepo,
+        source_label: format!("GitHub: {}/{}", src.owner, src.repo),
+        category,
+        description,
+        homepage: Some(format!("https://github.com/{}/{}", src.owner, src.repo)),
+        sha256,
+        size_bytes,
+        tags,
+        download: PatchDownload::GithubRelease {
+            owner: src.owner.clone(),
+            repo: src.repo.clone(),
+            tag,
+            asset_name,
+            download_url,
+        },
+        install_rules,
+    }))
+}
+
+pub fn resolve_github_release_asset(
+    owner: &str,
+    repo: &str,
+    tag: Option<&str>,
+    asset_pattern: Option<&str>,
+    gh_token: Option<&str>,
+) -> Result<(String, String)> {
+    let client = build_http_client()?;
+    let url = match tag {
+        Some(t) if !t.is_empty() && t != "latest" => {
+            format!("https://api.github.com/repos/{owner}/{repo}/releases/tags/{t}")
+        }
+        _ => format!("https://api.github.com/repos/{owner}/{repo}/releases/latest"),
+    };
+    let Some(release) = github_get_json(&client, &url, gh_token)? else {
+        return Err(PatchVaultError::NotFound(format!(
+            "No GitHub release found for {owner}/{repo}"
+        )));
+    };
+    let (_, name, dl, _) = extract_best_release_asset(Some(&release), asset_pattern);
+    match (name, dl) {
+        (Some(n), Some(u)) => Ok((n, u)),
+        _ => Err(PatchVaultError::NotFound(format!(
+            "No downloadable patch asset found in latest release of {owner}/{repo}"
+        ))),
+    }
+}
+
+fn extract_best_release_asset(
+    release: Option<&Value>,
+    pattern: Option<&str>,
+) -> (Option<String>, Option<String>, Option<String>, Option<u64>) {
+    let Some(rel) = release else {
+        return (None, None, None, None);
+    };
+    let tag = rel
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .map(String::from);
+    let assets = rel
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    // Never pick a checksum, or guess between language/platform variants.
+    let mut candidates = assets.iter().filter(|a| {
+        let Some(name) = a["name"].as_str() else {
+            return false;
+        };
+        let name = name.to_ascii_lowercase();
+        (crate::formats::archive(&name)
+            || [".dll", ".xp3", ".exe", ".dat", ".pac", ".arc"]
+                .iter()
+                .any(|ext| name.ends_with(ext)))
+            && pattern.is_none_or(|p| name.contains(&p.to_ascii_lowercase()))
+    });
+    let pick = candidates.next();
+    if candidates.next().is_some() {
+        return (tag, None, None, None);
+    }
+
+    if let Some(asset) = pick {
+        let name = asset.get("name").and_then(|v| v.as_str()).map(String::from);
+        let dl = asset
+            .get("browser_download_url")
+            .and_then(|v| v.as_str())
+            .map(String::from);
+        let size = asset.get("size").and_then(|v| v.as_u64());
+        (tag, name, dl, size)
+    } else {
+        (tag, None, None, None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn release_ambiguity_requires_asset_pattern() {
+        let release = serde_json::json!({"assets":[{"name":"en.zip.sha256"},{"name":"en.zip"},{"name":"jp.zip"}]});
+        assert!(extract_best_release_asset(Some(&release), None).1.is_none());
+        assert_eq!(
+            extract_best_release_asset(Some(&release), Some("en.zip"))
+                .1
+                .as_deref(),
+            Some("en.zip")
+        );
+        assert!(extract_best_release_asset(Some(&release), Some("sha256"))
+            .1
+            .is_none());
+    }
+}
