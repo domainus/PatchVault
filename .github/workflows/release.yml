@@ -2,7 +2,7 @@ name: Build & Release PatchVault
 
 on:
   push:
-    branches: [main]
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -83,10 +83,13 @@ jobs:
           cp artifacts/linux/patchvault-core plugins/millennium/resources/bin/patchvault-core
           cp artifacts/windows/patchvault-core.exe plugins/millennium/resources/bin/patchvault-core.exe
           cd plugins/millennium
-          bun install
-          bun run prepare
+          mkdir -p dist
+          bun install --frozen-lockfile
           bun run build --release
           cp dist/com.patchvault.millennium.star ../../PatchVault-millennium.star
+          cd ../..
+          unzip -tq PatchVault-decky.zip
+          sha256sum PatchVault-decky.zip PatchVault-millennium.star > SHA256SUMS
 
       - uses: actions/upload-artifact@v4
         with:
@@ -94,3 +97,25 @@ jobs:
           path: |
             PatchVault-decky.zip
             PatchVault-millennium.star
+            SHA256SUMS
+
+  release:
+    needs: package-plugins
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: patchvault-release-packages
+          path: release
+      - name: Publish verified packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd release
+          sha256sum -c SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "PatchVault $GITHUB_REF_NAME" \
+            --notes-file "../releases/$GITHUB_REF_NAME.md" PatchVault-decky.zip PatchVault-millennium.star SHA256SUMS

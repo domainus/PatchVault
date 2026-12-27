@@ -195,6 +195,22 @@ def check(base):
     with zipfile.ZipFile(bundle, "w") as package:
         package.write(setup, "setup.exe")
         package.write(data, "setup.bin")
+    # Identifying Setup Factory alone must never enable silent execution.
+    factory = base / "factory.exe"
+    factory.write_bytes(setup.read_bytes() + "Setup Factory Runtime".encode("utf-16-le"))
+    item = rpc("install_local", path=str(factory))
+    rpc("launch_installer", patch_id=item["patch_id"])
+    assert args.read_text().splitlines()[-1].endswith("factory.exe")
+    args.unlink()
+    saved = game / ".patchvault/receipts" / (item["patch_id"] + ".json")
+    entry = json.loads(saved.read_text())
+    entry["download"] = dict(kind="direct_url", url="https://kaguraserver.com/KaguraGames/EN/patch/Example/Example.exe")
+    saved.write_text(json.dumps(entry))
+    rpc("launch_installer", patch_id=item["patch_id"])
+    assert args.read_text().splitlines()[-2:] == ["/S", "/W"]
+    args.unlink()
+    rpc("uninstall_patch", patch_id=item["patch_id"])
+    print("Silent Setup Factory flags limited to Kagura English downloads")
     visual = base / "vpatch.exe"
     visual.write_bytes(
         setup.read_bytes() + "Created with Visual Patch".encode("utf-16-le")

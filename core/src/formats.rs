@@ -74,10 +74,11 @@ fn root_installer_name(id: &str) -> String {
 }
 
 fn visual_patch(path: &Path) -> Result<bool> {
-    let marker: Vec<_> = "Created with Visual Patch"
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect();
+    has_marker(path, "Created with Visual Patch")
+}
+
+fn has_marker(path: &Path, label: &str) -> Result<bool> {
+    let marker: Vec<_> = label.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let mut header = Vec::new();
     fs::File::open(path)?
         .take(1024 * 1024)
@@ -227,6 +228,14 @@ pub fn launch(game: &SteamGame, id: &str) -> Result<()> {
             .arg(&path);
         cmd
     };
+    // Setup Factory accepts /S when enabled by the publisher. Other EXEs use
+    // incompatible flags. Never apply these switches to arbitrary imports.
+    let unattended = matches!(&receipt.download, Some(crate::models::PatchDownload::DirectUrl {url,..})
+        if url.starts_with("https://kaguraserver.com/KaguraGames/EN/patch/"))
+        && has_marker(&path, "Setup Factory Runtime")?;
+    if unattended {
+        command.args(["/S", "/W"]);
+    }
     let mut child = command
         .current_dir(path.parent().unwrap())
         .stdin(Stdio::null())
@@ -238,6 +247,15 @@ pub fn launch(game: &SteamGame, id: &str) -> Result<()> {
                 "Cannot launch installer (Linux requires Protontricks or its Flatpak): {e}"
             ))
         })?;
+    if unattended {
+        let status = child.wait()?;
+        if !status.success() {
+            return Err(PatchVaultError::InvalidInput(format!(
+                "Publisher installer exited with {status}. Check the game before retrying."
+            )));
+        }
+        return Ok(());
+    }
     // Report immediate launcher failures without blocking Steam on an interactive wizard.
     std::thread::sleep(std::time::Duration::from_millis(180));
     if let Some(status) = child.try_wait()? {

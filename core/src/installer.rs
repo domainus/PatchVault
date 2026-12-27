@@ -744,7 +744,14 @@ fn download_with_auth(
     dest: &Path,
 ) -> Result<HttpMeta> {
     let client = build_http_client()?;
-    let req = attach_auth_headers(storage, client.get(url).timeout(std::time::Duration::from_secs(1800)), url, required_provider)?;
+    let req = attach_auth_headers(
+        storage,
+        client
+            .get(url)
+            .timeout(std::time::Duration::from_secs(1800)),
+        url,
+        required_provider,
+    )?;
 
     let mut resp = req.send()?;
     if browser_check(resp.headers()) {

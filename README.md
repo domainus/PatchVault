@@ -22,7 +22,7 @@ Steam publisher metadata and VNDB can independently identify Shiravune titles. P
 
 ### Publisher browser checks
 
-In Decky Gaming Mode, **Download and run installer** opens Firefox for Kagura titles. Install the Firefox Flatpak and Protontricks first. Complete any publisher verification yourself. PatchVault temporarily enables desktop accessibility to read the official product tab and restores its previous setting. It accepts one game-specific English installer from the publisher’s download server. Choosing this action authorizes running that installer, which may display its own wizard. Review the edition and back up your saves first. Use the browser import option if the title, site layout or language differs.
+In Decky Gaming Mode, **Download and run installer** opens Firefox for Kagura titles. Install the Firefox Flatpak and Protontricks first. Complete any publisher verification yourself. PatchVault temporarily enables desktop accessibility to read the official product tab and restores its previous setting. It accepts one game-specific English installer from the publisher’s download server. Choosing this action authorizes running that installer, which may display its own wizard. For Kagura English Setup Factory downloads PatchVault requests silent installation. The publisher must enable it in the installer. Review the edition and back up your saves first. Use the browser import option if the title, site layout or language differs.
 
 
 For Kagura Games, Denpasoft, JAST USA, MangaGamer and Johren, a publisher link can lead to a product, search, or account page. A site link alone does not confirm that a patch exists. Use **Open browser** on the publisher row or paste an HTTPS link under **Import** and select **Open browser**. Complete the browser check or sign in there, then save the patch to Downloads. Your browser uses its own cookies. PatchVault does not read them.
@@ -93,7 +93,7 @@ cp target/release/patchvault-core plugins/decky/bin/patchvault-core
 # 3. Stage binary & build Millennium v3 (.star) plugin
 mkdir -p plugins/millennium/resources/bin
 cp target/release/patchvault-core plugins/millennium/resources/bin/patchvault-core
-cd plugins/millennium && bun install && bun run prepare && bun run build
+cd plugins/millennium && mkdir -p dist && bun install && bun run build --release
 ```
 
 ## Publishing Your Own Public GitHub Patches
