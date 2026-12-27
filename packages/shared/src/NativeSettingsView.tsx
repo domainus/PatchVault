@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { formatBytes, integrityBadgeText, patchCategoryLabel, sourceKindLabel } from "./bridge";
+import { useDependencies } from "./useDependencies";
 import type { PatchVaultController } from "./controller";
 import type { SteamNativeKit } from "./steamContextMenu";
 import type {
@@ -50,6 +51,7 @@ export const NativeSettingsPanel: React.FC<{
   }));
   const [sources, setSources] = useState<PatchVaultConfig | null>(null);
   const [accounts, setAccounts] = useState<AccountSummary[]>([]);
+  const dependencies = useDependencies(controller);
   const [busy, setBusy] = useState<string | null>(null);
   const [lastError, setLastError] = useState<string | null>(null);
 
@@ -216,6 +218,15 @@ export const NativeSettingsPanel: React.FC<{
             onChange={(option: { data: string }) => setView(option.data)}
           />
         </PanelSectionRow>
+        {dependencies && (
+          <PanelSectionRow>
+            <ButtonItem layout="below" label="Patch tools" description={dependencies.description}
+              disabled={!!busy}
+              onClick={() => run("Installing " + dependencies.names + "…", dependencies.install)}>
+              Install {dependencies.names}
+            </ButtonItem>
+          </PanelSectionRow>
+        )}
         {(busy || lastError) && (
           <PanelSectionRow>
             <div role={lastError ? "alert" : "status"} style={{ overflowWrap: "anywhere" }}>

@@ -15,6 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: python3 tests/kagura_links.py
+      - run: python3 tests/decky_dependencies.py
       - run: cargo test --locked
       - run: cargo build --release --locked
       - uses: actions/upload-artifact@v4

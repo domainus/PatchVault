@@ -9,6 +9,7 @@ use std::{
 };
 use walkdir::WalkDir;
 
+pub const DEMONS_103: &str = "ef78cac8e459f08943860097cb06f266f211798d36d550c8dd59fab5ee4cc379";
 pub const YORU_105: &str = "08a816ec5d279d4336eb85f9cec89102a402b6745bc9c8e26d409036a236db82";
 
 pub const ARCHIVES: &[&str] = &[
@@ -352,11 +353,16 @@ pub fn launch(
             Command::new("protontricks-launch")
         } else {
             let mut flatpak = Command::new("flatpak");
-            flatpak.args([
-                "run",
-                "--command=protontricks-launch",
-                "com.github.Matoking.protontricks",
-            ]);
+            flatpak.args(["run", "--command=protontricks-launch"]);
+            // Flatpak cannot see Decky's helper or license exchange by default.
+            if assisted {
+                flatpak.arg(format!("--filesystem={}:ro", helper.display()));
+                flatpak.arg(format!(
+                    "--filesystem={}",
+                    Path::new(prompt.as_ref().unwrap()).display()
+                ));
+            }
+            flatpak.arg("com.github.Matoking.protontricks");
             flatpak
         };
         #[cfg(target_os = "linux")]
@@ -375,14 +381,13 @@ pub fn launch(
                 cmd.arg("nsis");
             }
             // Honor the original, digest-specific opt-in without sharing it with any other release.
-            const LEGACY: &str = "ef78cac8e459f08943860097cb06f266f211798d36d550c8dd59fab5ee4cc379";
             if engine == Engine::Factory
                 && game.appid == 1933660
                 && receipt.files.iter().any(|f| {
-                    f.relative_path == rel && f.installed_sha256.as_deref() == Some(LEGACY)
+                    f.relative_path == rel && f.installed_sha256.as_deref() == Some(DEMONS_103)
                 })
                 && fs::read_to_string(_settings.join("demons-roots-eula.sha256"))
-                    .is_ok_and(|s| s.trim() == LEGACY)
+                    .is_ok_and(|s| s.trim() == DEMONS_103)
             {
                 cmd.arg("approved");
             }

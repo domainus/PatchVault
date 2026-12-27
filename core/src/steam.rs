@@ -408,17 +408,22 @@ pub fn inspect_game_receipts(
             continue;
         };
         // Older staged receipts tracked only the EXE. Verify actual game output too.
-        if receipt.steam_appid == 2901150
-            && receipt.installer.is_some()
-            && receipt.payload_sha256.as_deref() == Some(crate::formats::YORU_105)
-        {
-            let hashes = &mut receipt.install_rules.installed_sha256;
-            for (file, hash) in [
-                ("NightRemasterPact2.afa", "42092d8ec886a35c0c894594e0f7c227afaf120ed949dca416f395f2c59fd50e"),
-                ("NightRemaster.ain", "cb4b362ebeff7a0591c10258f4fc7533068914e9ef0343f1d7d116fa5e0d5006"),
-                ("version.txt", "00fef940a6aaf1e03dc157bcb46b818823ad5b5928a9011d7006809f08931eb4"),
-            ] {
-                hashes.insert(file.into(), hash.into());
+        if receipt.installer.is_some() {
+            let fingerprints: &[(&str, &str)] = match (receipt.steam_appid, receipt.payload_sha256.as_deref()) {
+                (2901150, Some(crate::formats::YORU_105)) => &[
+                    ("NightRemasterPact2.afa", "42092d8ec886a35c0c894594e0f7c227afaf120ed949dca416f395f2c59fd50e"),
+                    ("NightRemaster.ain", "cb4b362ebeff7a0591c10258f4fc7533068914e9ef0343f1d7d116fa5e0d5006"),
+                    ("version.txt", "00fef940a6aaf1e03dc157bcb46b818823ad5b5928a9011d7006809f08931eb4"),
+                ],
+                (1933660, Some(crate::formats::DEMONS_103)) => &[
+                    ("www/data/CommonEvents.json", "3d83eee34dc3213de63cf2e76db281363101cc6253f71a71afc864c9e65c1287"),
+                    ("www/data/System.json", "4d6e370a2c1e2800ab21bfd15709165d2f7d560f1da5ad13a836cf20e2d7ffad"),
+                    ("www/js/plugins.js", "a2ae2025e28a8cd9c15c787939b8360124f108a9155aeebbf11274cad473b033"),
+                ],
+                _ => &[],
+            };
+            for &(file, hash) in fingerprints {
+                receipt.install_rules.installed_sha256.insert(file.into(), hash.into());
             }
         }
         let mut modified_files = Vec::new();

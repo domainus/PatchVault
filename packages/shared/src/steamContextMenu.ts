@@ -356,8 +356,14 @@ export function patchSteamLibraryContextMenu(
         return component;
       });
       const unpatch = () => {
-        hook?.unpatch?.();
-        if (g.__patchvault_ctx_unpatch === unpatch) delete g.__patchvault_ctx_unpatch;
+        // Decky may dismount the previous instance after the replacement has started.
+        if (g.__patchvault_ctx_unpatch !== unpatch) return;
+        delete g.__patchvault_ctx_unpatch;
+        try {
+          hook?.unpatch?.();
+        } catch (error) {
+          console.warn("PatchVault menu hook already removed", error);
+        }
       };
       g.__patchvault_ctx_unpatch = unpatch;
       return { unpatch };

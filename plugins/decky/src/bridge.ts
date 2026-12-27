@@ -64,6 +64,8 @@ const rpcLogoutAccount = callable<
 >("logout_account");
 
 export const deckyBridge: PatchVaultBridge = {
+  missingDependencies: callable<[], string[]>("missing_dependencies"),
+  installDependencies: callable<[], void>("install_dependencies"),
   setupLicense: (appid, session, answer) => rpcLicense(appid, session, answer),
   installKagura: (appid) => rpcKagura(appid),
   openPublisher: (url) => rpcPublisher(url),

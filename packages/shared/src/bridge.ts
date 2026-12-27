@@ -21,6 +21,8 @@ import type {
  * - Millennium v3 (`backend.*` FFI -> Lua `rpc_functions.lua` -> `patchvault-core`)
  */
 export interface PatchVaultBridge {
+  missingDependencies?(): Promise<string[]>;
+  installDependencies?(): Promise<void>;
   setupLicense?(appid: number, session: string, answer: string): Promise<{session: string; text: string} | null>;
   installKagura?(appid: number): Promise<InstallReceipt>;
   openPublisher?(url: string): Promise<boolean>;

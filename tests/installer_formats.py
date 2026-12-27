@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -16,6 +17,7 @@ CORE = ROOT / "target/release/patchvault-core"
 
 
 def check(base):
+    core = Path(shutil.copy2(CORE, base))
     steam = base / "steam"
     game = steam / "steamapps/common/Test"
     game.mkdir(parents=True)
@@ -34,7 +36,7 @@ def check(base):
         message = json.dumps(dict(method=method, params=dict(appid=123, **params)))
         reply = json.loads(
             subprocess.run(
-                [CORE, "--data-dir", base, "rpc"],
+                [core, "--data-dir", base, "rpc"],
                 input=message,
                 text=True,
                 env=env,
@@ -207,6 +209,27 @@ def check(base):
         item = rpc("install_local", path=str(installer))
         rpc("launch_installer", patch_id=item["patch_id"])
         assert args.read_text().splitlines()[4:] == flags
+        if kind == "factory":
+            helper = base / "installer.exe"
+            helper.touch()
+            prompt = base / "setup prompt"
+            prompt.mkdir()
+            flatpak = base / "flatpak"
+            launcher.rename(flatpak)
+            previous_path = env["PATH"]
+            env.update(PATH=str(base), PATCHVAULT_PROMPT=str(prompt))
+            try:
+                rpc("launch_installer", patch_id=item["patch_id"])
+                command = (base / "flatpak.args").read_text().splitlines()
+                assert command[2:5] == [
+                    f"--filesystem={helper}:ro", f"--filesystem={prompt}",
+                    "com.github.Matoking.protontricks",
+                ]
+                assert command[8] == str(helper) and command[-1] == str(prompt)
+            finally:
+                flatpak.rename(launcher)
+                env["PATH"] = previous_path
+                del env["PATCHVAULT_PROMPT"]
         args.unlink()
         rpc("launch_installer", patch_id=item["patch_id"], manual=True)
         assert args.read_text().splitlines()[-1].endswith(installer.name)

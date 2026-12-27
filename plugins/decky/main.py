@@ -10,6 +10,12 @@ from typing import Any, Dict, Optional
 import decky
 
 
+DEPENDENCIES = {
+    "Firefox": "org.mozilla.firefox",
+    "Protontricks": "com.github.Matoking.protontricks",
+}
+
+
 class Plugin:
     """Thin Decky Loader backend delegating all patcher work to `patchvault-core`."""
 
@@ -51,6 +57,42 @@ class Plugin:
             if (runtime / "gamescope-0").exists():
                 env.setdefault("DISPLAY", ":0")
         return env
+
+    async def _flatpak(self, *args: str) -> str:
+        if not shutil.which("flatpak") or os.geteuid() == 0:
+            raise RuntimeError("PatchVault needs Flatpak running as your Steam user.")
+        proc = await asyncio.create_subprocess_exec(
+            "flatpak", *args, env=self._session_env(), stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await proc.communicate()
+        if proc.returncode:
+            detail = stderr.decode(errors="replace").strip()[-300:]
+            raise RuntimeError(detail or "Flatpak failed. Check your connection and available storage.")
+        return stdout.decode(errors="replace")
+
+    async def missing_dependencies(self) -> list[str]:
+        apps = (await self._flatpak("list", "--app", "--columns=application")).splitlines()
+        return [name for name, app in DEPENDENCIES.items() if app not in apps
+                and not (name == "Protontricks" and shutil.which("protontricks-launch"))]
+
+    async def install_dependencies(self) -> None:
+        if getattr(self, "_installing_dependencies", False):
+            raise RuntimeError("Dependency installation is already running.")
+        self._installing_dependencies = True
+        try:
+            missing = await self.missing_dependencies()
+            if not missing:
+                return
+            await self._flatpak("remote-add", "--user", "--if-not-exists", "flathub",
+                                "https://dl.flathub.org/repo/flathub.flatpakrepo")
+            await self._flatpak("install", "--user", "--noninteractive", "-y", "flathub",
+                                *(DEPENDENCIES[name] for name in missing))
+            remaining = await self.missing_dependencies()
+            if remaining:
+                raise RuntimeError("Still missing " + " and ".join(remaining) + ". Try again.")
+        finally:
+            self._installing_dependencies = False
 
     async def open_publisher(self, url: str) -> bool:
         return bool(await self._open_window(url))

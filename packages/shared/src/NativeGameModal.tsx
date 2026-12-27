@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { formatBytes, integrityBadgeText, patchCategoryLabel, sourceKindLabel } from "./bridge";
+import { useDependencies } from "./useDependencies";
 import type { PatchVaultController } from "./controller";
 import type { SteamNativeKit } from "./steamContextMenu";
 import type {
@@ -103,6 +104,7 @@ export const GamePatchModal: React.FC<{
 
   const [game, setGame] = useState<SteamGame | undefined>(() => controller.getCachedGame(appid));
   const [unbound, setUnbound] = useState<PatchEntry[]>([]);
+  const dependencies = useDependencies(controller);
   const [busy, setBusy] = useState<string | null>(null);
   const [license, setLicense] = useState<{session: string; text: string} | null>(null);
   useEffect(() => {
@@ -442,7 +444,7 @@ export const GamePatchModal: React.FC<{
                               Updates tracked. No original backup.
                             </div>
                           )}
-                          {ready && (
+                          {ready && !busy && (
                             <div className="pv-note">
                               Installation unverified. Use Open wizard to review setup options.
                             </div>
@@ -625,9 +627,16 @@ export const GamePatchModal: React.FC<{
                         </div>
                       )}
                     {controller.bridge.installKagura && !installed.length && !conflict && !searching &&
-                      portals.some((p) => p.publisher === "Kagura Games") && (
+                      portals.some((p) => p.publisher === "Kagura Games") && (dependencies ? (
+                      <PatchRow label="Kagura Games · Patch tools" description={dependencies.description}
+                        childrenLayout="below">
+                        <DialogButtonPrimary disabled={!!busy} onClick={() =>
+                          run("Installing " + dependencies.names + "…", dependencies.install, false)
+                        }>Install {dependencies.names}</DialogButtonPrimary>
+                      </PatchRow>
+                    ) : (
                       <PatchRow label="Kagura Games · English patch"
-                        description="Complete the browser check in Firefox. PatchVault will download the installer and run supported setups in the background."
+                        description="Firefox may require a mouse or keyboard for first-time setup and verification. To use an existing installer, choose Import."
                         childrenLayout="below">
                         <DialogButtonPrimary disabled={!!busy} onClick={() =>
                           run("Verifying and downloading the patch…", async () => {
@@ -643,7 +652,7 @@ export const GamePatchModal: React.FC<{
                           })
                         }>Download and run installer</DialogButtonPrimary>
                       </PatchRow>
-                    )}
+                    ))}
                     {portals.map(({ publisher, url }) => (
                       <PatchRow
                         key={url}
