@@ -404,9 +404,23 @@ pub fn inspect_game_receipts(
         let Ok(raw) = fs::read_to_string(entry.path()) else {
             continue;
         };
-        let Ok(receipt) = serde_json::from_str::<InstallReceipt>(&raw) else {
+        let Ok(mut receipt) = serde_json::from_str::<InstallReceipt>(&raw) else {
             continue;
         };
+        // Older staged receipts tracked only the EXE. Verify actual game output too.
+        if receipt.steam_appid == 2901150
+            && receipt.installer.is_some()
+            && receipt.payload_sha256.as_deref() == Some(crate::formats::YORU_105)
+        {
+            let hashes = &mut receipt.install_rules.installed_sha256;
+            for (file, hash) in [
+                ("NightRemasterPact2.afa", "42092d8ec886a35c0c894594e0f7c227afaf120ed949dca416f395f2c59fd50e"),
+                ("NightRemaster.ain", "cb4b362ebeff7a0591c10258f4fc7533068914e9ef0343f1d7d116fa5e0d5006"),
+                ("version.txt", "00fef940a6aaf1e03dc157bcb46b818823ad5b5928a9011d7006809f08931eb4"),
+            ] {
+                hashes.insert(file.into(), hash.into());
+            }
+        }
         let mut modified_files = Vec::new();
         for tracked in &receipt.files {
             let full = game_dir.join(&tracked.relative_path);

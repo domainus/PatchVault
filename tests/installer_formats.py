@@ -197,7 +197,7 @@ def check(base):
         package.write(data, "setup.bin")
     # Identifying Setup Factory alone must never enable silent execution.
     factory = base / "factory.exe"
-    factory.write_bytes(setup.read_bytes() + "Setup Factory Runtime".encode("utf-16-le"))
+    factory.write_bytes(setup.read_bytes().ljust(1404142, b"\0") + "Setup Factory Runtime".encode("utf-16-le"))
     item = rpc("install_local", path=str(factory))
     rpc("launch_installer", patch_id=item["patch_id"])
     assert args.read_text().splitlines()[-1].endswith("factory.exe")

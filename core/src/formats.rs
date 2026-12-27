@@ -9,6 +9,8 @@ use std::{
 };
 use walkdir::WalkDir;
 
+pub const YORU_105: &str = "08a816ec5d279d4336eb85f9cec89102a402b6745bc9c8e26d409036a236db82";
+
 pub const ARCHIVES: &[&str] = &[
     ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tgz", ".tbz2", ".txz", ".tzst", ".tar", ".zip",
     ".7z", ".rar", ".cab",
@@ -81,7 +83,7 @@ fn has_marker(path: &Path, label: &str) -> Result<bool> {
     let marker: Vec<_> = label.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let mut header = Vec::new();
     fs::File::open(path)?
-        .take(1024 * 1024)
+        .take(2 * 1024 * 1024)
         .read_to_end(&mut header)?;
     Ok(header.windows(marker.len()).any(|bytes| bytes == marker))
 }
@@ -184,6 +186,52 @@ fn prefix_proton(root: &Path, appid: u32, games: &[SteamGame]) -> Option<String>
     Some(proton.name.clone())
 }
 
+// Proton Experimental stalls before creating the wizard controls. Use a
+// disposable Proton 9 prefix for this file-only patch, never downgrade the game.
+#[cfg(target_os = "linux")]
+fn run_yoru(steam: &Path, games: &[SteamGame], game: &SteamGame, exe: &Path) -> Result<()> {
+    let tool = |name: &str, program: &str| {
+        games
+            .iter()
+            .find(|g| g.name == name)
+            .map(|g| Path::new(&g.install_path).join(program))
+            .filter(|p| p.is_file())
+            .ok_or_else(|| PatchVaultError::InvalidInput(format!("Install {name} in Steam first.")))
+    };
+    let runtime = tool("Steam Linux Runtime 3.0 (sniper)", "_v2-entry-point")?;
+    let proton = tool("Proton 9.0", "proton")?;
+    let prompt = std::path::PathBuf::from(std::env::var_os("PATCHVAULT_PROMPT").unwrap());
+    let prefix = prompt.join("prefix");
+    fs::create_dir(&prefix)?;
+    let status = Command::new(runtime)
+        .args(["--verb=run", "--"])
+        .arg(proton)
+        .arg("run")
+        .arg(std::env::current_exe()?.with_file_name("demons.exe"))
+        .arg(exe)
+        .arg(&game.install_path)
+        .arg(&prompt)
+        .env("STEAM_COMPAT_CLIENT_INSTALL_PATH", steam)
+        .env("STEAM_COMPAT_DATA_PATH", prefix)
+        .env("STEAM_COMPAT_MOUNTS", &game.library_path)
+        .env("PROTON_NO_FSYNC", "1")
+        .current_dir(&prompt)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()?;
+    if !status.success() || !prompt.join("accepted").exists() {
+        return Err(PatchVaultError::InvalidInput(
+            if prompt.join("declined").exists() {
+                "Installation cancelled.".into()
+            } else {
+                format!("Yoru ga Kuru setup did not complete ({status}).")
+            },
+        ));
+    }
+    Ok(())
+}
+
 pub fn launch(
     game: &SteamGame,
     id: &str,
@@ -236,6 +284,19 @@ pub fn launch(
     let unattended = matches!(&receipt.download, Some(crate::models::PatchDownload::DirectUrl {url,..})
         if url.starts_with("https://kaguraserver.com/KaguraGames/EN/patch/"))
         && has_marker(&path, "Setup Factory Runtime")?;
+    #[cfg(target_os = "linux")]
+    if unattended
+        && game.appid == 2901150
+        && unsafe { libc::geteuid() } != 0
+        && receipt.files.iter().any(|f| {
+            f.relative_path == rel
+                && f.installed_sha256.as_deref()
+                    == Some(YORU_105)
+        })
+        && std::env::var_os("PATCHVAULT_PROMPT").is_some()
+    {
+        return run_yoru(_root.ok_or_else(invalid)?, _games, game, &path);
+    }
     let mut helper = None::<std::path::PathBuf>;
     #[cfg(target_os = "linux")]
     if unattended && game.appid == 1933660 {

@@ -18,6 +18,7 @@ function errText(err: unknown): string {
 
 const layout = `
 .pv-game { overflow-wrap:anywhere; line-height:1.45; }
+.pv-game progress { display:block; width:100%; height:6px; margin:10px 0 18px; accent-color:var(--gpColor-Blue, #1a9fff); }
 .pv-game .pv-scroll { height:min(54vh,300px); overflow-y:auto; padding:5px 6px; margin:0 -6px; }
 .pv-game .pv-tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px; margin-bottom:16px; }
 .pv-game .pv-tabs button, .pv-game .pv-actions button { min-width:0; width:auto; padding-inline:14px; min-height:36px; }
@@ -103,6 +104,24 @@ export const GamePatchModal: React.FC<{
   const [game, setGame] = useState<SteamGame | undefined>(() => controller.getCachedGame(appid));
   const [unbound, setUnbound] = useState<PatchEntry[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
+  const [license, setLicense] = useState<{session: string; text: string} | null>(null);
+  useEffect(() => {
+    const check = controller.bridge.setupLicense;
+    if (!check || appid !== 2901150 || license || !busy?.toLowerCase().includes("install")) return;
+    let active = true;
+    const timer = setInterval(async () => {
+      const prompt = await check(appid, "", "").catch(() => null);
+      if (active && prompt) {
+        setLicense(prompt);
+        scroll.current?.scrollTo(0, 0);
+      }
+    }, 1000);
+    return () => { active = false; clearInterval(timer); };
+  }, [appid, controller, license, busy]);
+  const answerLicense = async (answer: string) => {
+    if (license) await controller.bridge.setupLicense?.(appid, license.session, answer);
+    setLicense(null);
+  };
   const [liveUpdates, setLiveUpdates] = useState<Record<string, PatchUpdateInfo>>({});
   const [vndb, setVndb] = useState<VndbPatchHint | null>(null);
   const [discovery, setDiscovery] = useState<Discovery | null>(null);
@@ -214,6 +233,7 @@ export const GamePatchModal: React.FC<{
     } catch (err) {
       setError(errText(err));
     } finally {
+      setLicense(null);
       setBusy(null);
     }
   };
@@ -339,9 +359,19 @@ export const GamePatchModal: React.FC<{
             })}
           </Focusable>
           <div className="pv-scroll" ref={scroll}>
-            <div role="status" aria-live="polite">
+            {license ? (
+              <section>
+                <div className="pv-title">Kagura Games · License agreement</div>
+                <div style={{whiteSpace: "pre-wrap"}}>{license.text}</div>
+                <Focusable className="pv-actions" flow-children="horizontal">
+                  <DialogButton onClick={() => answerLicense("declined")}>Decline</DialogButton>
+                  <DialogButtonPrimary onClick={() => answerLicense("accepted")}>Agree and install</DialogButtonPrimary>
+                </Focusable>
+              </section>
+            ) : <div role="status" aria-live="polite">
               {busy || (loading ? "Reading Steam library…" : "")}
-            </div>
+              {busy && <progress aria-label={busy} />}
+            </div>}
             {error && <div role="alert">{error}</div>}
             {!game ? (
               !loading && (
@@ -376,7 +406,7 @@ export const GamePatchModal: React.FC<{
                         !["direct", "local"].includes(receipt.version) &&
                           !receipt.patch_name.endsWith(receipt.version) &&
                           "Version " + receipt.version,
-                        receipt.files.length === 1 ? "1 file" : receipt.files.length + " files",
+                        receipt.installer ? null : receipt.files.length === 1 ? "1 file" : receipt.files.length + " files",
                       ].filter(Boolean);
                       return (
                         <section className="pv-row" key={receipt.patch_id}>
@@ -414,10 +444,10 @@ export const GamePatchModal: React.FC<{
                           )}
                           {ready && (
                             <div className="pv-note">
-                              Installation unverified. Only run installers you trust.
+                              Patch installation has not been verified.
                             </div>
                           )}
-                          {upd && !hasUpd && <div className="pv-note">{upd.reason}</div>}
+                          {upd && !ready && !hasUpd && <div className="pv-note">{upd.reason}</div>}
                           {receipt.launch_options_hint && (
                             <div className="pv-note">
                               Steam launch options: {receipt.launch_options_hint}
@@ -455,12 +485,8 @@ export const GamePatchModal: React.FC<{
                                 <DialogButtonPrimary
                                   disabled={busy !== null || inst.state === "files_modified"}
                                   onClick={() =>
-                                    run("Starting installer…", async () => {
+                                    run("Running installer…", async () => {
                                       await controller.bridge.launchInstaller(appid, inst.receipt.patch_id);
-                                      controller.notify(
-                                        "Launch requested",
-                                        "Finish setup in the installer. Reopen this dialog to check files."
-                                      );
                                     })
                                   }
                                 >
@@ -596,10 +622,10 @@ export const GamePatchModal: React.FC<{
                         description="Complete the browser check in Firefox. PatchVault will download the official installer and open it in this game's Proton prefix."
                         childrenLayout="below">
                         <DialogButtonPrimary disabled={!!busy} onClick={() =>
-                          run("Waiting for Kagura verification and download…", async () => {
+                          run("Verifying and downloading the patch…", async () => {
                             const receipt = await controller.bridge.installKagura!(appid);
                             if (receipt.installer) {
-                              setBusy("Starting the installer…");
+                              setBusy("Installing the patch…");
                               try {
                                 await controller.bridge.launchInstaller(appid, receipt.patch_id);
                               } finally {

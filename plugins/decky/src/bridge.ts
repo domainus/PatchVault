@@ -17,6 +17,7 @@ import type {
 } from "../../../packages/shared/src/types";
 import type { PatchVaultBridge } from "../../../packages/shared/src/bridge";
 
+const rpcLicense = callable<[number, string, string], {session: string; text: string} | null>("setup_license");
 const rpcKagura = callable<[appid: number], InstallReceipt>("install_kagura");
 const rpcPublisher = callable<[url: string], boolean>("open_publisher");
 const rpcDownloads = callable<[since: number], BrowserDownload[]>("recent_downloads");
@@ -63,6 +64,7 @@ const rpcLogoutAccount = callable<
 >("logout_account");
 
 export const deckyBridge: PatchVaultBridge = {
+  setupLicense: (appid, session, answer) => rpcLicense(appid, session, answer),
   installKagura: (appid) => rpcKagura(appid),
   openPublisher: (url) => rpcPublisher(url),
   recentDownloads: (since) => rpcDownloads(since),

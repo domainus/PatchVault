@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import shutil
+import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 from typing import Any, Dict, Optional
@@ -137,7 +138,7 @@ class Plugin:
             if previous == b"b false":
                 await access("set-property", "b", "true")
             proc = await asyncio.create_subprocess_exec(
-                "/usr/bin/python3", "-I", str(helper), title, env=env,
+                "/usr/bin/python3", "-I", str(helper), title, window, env=env,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
             try:
                 output, _ = await asyncio.wait_for(proc.communicate(), 190)
@@ -154,7 +155,7 @@ class Plugin:
         if urlsplit(link).netloc != "kaguraserver.com":
             raise RuntimeError("Unexpected publisher download host.")
         close = await asyncio.create_subprocess_exec(
-            "xdotool", "key", "--window", window, "ctrl+w", env=env,
+            "xdotool", "windowfocus", window, "key", "ctrl+w", env=env,
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
         await close.wait()
         return await self.install_url(appid, link)
@@ -164,6 +165,8 @@ class Plugin:
         payload = json.dumps({"method": method, "params": params or {}}).encode("utf-8")
 
         env = self._session_env()
+        if method == "launch_installer" and params and params.get("appid") == 2901150:
+            env["PATCHVAULT_PROMPT"] = str(self._prompt)
 
         proc = await asyncio.create_subprocess_exec(
             binary,
@@ -222,7 +225,28 @@ class Plugin:
         return await self._rpc("install_local", {"appid": appid, "path": path, "name": name})
 
     async def launch_installer(self, appid: int, patch_id: str) -> bool:
-        return await self._rpc("launch_installer", {"appid": appid, "patch_id": patch_id})
+        args = {"appid": appid, "patch_id": patch_id}
+        if appid != 2901150:
+            return await self._rpc("launch_installer", args)
+        if getattr(self, "_prompt", None):
+            raise RuntimeError("An installer is already running.")
+        with tempfile.TemporaryDirectory(dir=self._data_dir(), prefix="setup-") as folder:
+            self._prompt = Path(folder)
+            try:
+                return await self._rpc("launch_installer", args)
+            finally:
+                self._prompt = None
+
+    async def setup_license(self, appid: int, session: str, answer: str) -> Optional[Dict[str, str]]:
+        folder = getattr(self, "_prompt", None)
+        if appid != 2901150 or not folder or not (folder / "license.txt").is_file():
+            return None
+        if (folder / "accepted").exists() or (folder / "declined").exists():
+            return None
+        if session == folder.name and answer in ("accepted", "declined"):
+            (folder / answer).touch()
+            return None
+        return {"session": folder.name, "text": (folder / "license.txt").read_text(encoding="utf-16-le")}
 
     async def uninstall_patch(self, appid: int, patch_id: str) -> Dict[str, Any]:
         decky.logger.info(f"Uninstalling patch {patch_id} for appid {appid}")

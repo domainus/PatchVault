@@ -1,6 +1,7 @@
 """Read a public English patch mirror from the verified Firefox product tab."""
 import json
 import re
+import subprocess
 import sys
 from urllib.parse import unquote, urlsplit
 
@@ -21,6 +22,9 @@ def mirror(title, url):
     if len(parts) != 6 or parts[:4] != ["", "KaguraGames", "EN", "patch"]:
         return False
     folder, name = parts[4:]
+    # Kagura omits the subtitle in both the folder and installer name.
+    if slug(title) == "yoru-ga-kuru-square-of-the-moon-remastered":
+        title = "Yoru ga Kuru"
     if not slug(title) or slug(folder) != slug(title) or any(c in name for c in "\\\r\n:"):
         return False
     stem, _, ext = name.rpartition(".")
@@ -29,7 +33,7 @@ def mirror(title, url):
     ) is not None
 
 
-def find_link(desktop, title, atspi):
+def find_link(desktop, title, atspi, on_verified=None):
     links = set()
 
     def visit(node, verified=False, depth=0):
@@ -43,6 +47,8 @@ def find_link(desktop, title, atspi):
                 return
             verified = True
         if verified and role == atspi.Role.PAGE_TAB and node.get_name() == "Patch":
+            if on_verified:
+                on_verified()
             if not node.get_state_set().contains(atspi.StateType.SELECTED):
                 node.do_action(0)
                 return
@@ -60,16 +66,32 @@ def find_link(desktop, title, atspi):
         raise ValueError("Multiple matching installers. Choose the correct release manually.")
 
 
-def main(title):
+def main(title, window):
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
 
     loop = GLib.MainLoop()
 
+    hidden = False
+
+    def return_to_steam():
+        nonlocal hidden
+        if hidden:
+            return
+        # Keep the accessible page alive while Firefox opens the patch tab.
+        if window.isdecimal():
+            try:
+                hidden = subprocess.run(
+                    ["xprop", "-id", window, "-remove", "STEAM_GAME"],
+                    timeout=3, stdout=subprocess.DEVNULL
+                ).returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                pass  # The backend still closes the tab after reading its link.
+
     def inspect():
         try:
-            url = find_link(Atspi.get_desktop(0), title, Atspi)
+            url = find_link(Atspi.get_desktop(0), title, Atspi, return_to_steam)
         except GLib.Error:
             return True  # Firefox may replace the document during navigation.
         if not url:
@@ -78,10 +100,10 @@ def main(title):
         loop.quit()
         return False
 
-    GLib.timeout_add(1200, inspect)
+    GLib.timeout_add(400, inspect)
     GLib.timeout_add_seconds(180, loop.quit)
     loop.run()
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(sys.argv[1], sys.argv[2])

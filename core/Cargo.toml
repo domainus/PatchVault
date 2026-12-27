@@ -1,6 +1,6 @@
 [package]
 name = "patchvault-core"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "Cross-platform Steam 18+ and custom GitHub patch manager core for Decky Loader and Millennium"
 license = "MIT"

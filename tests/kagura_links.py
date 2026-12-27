@@ -8,6 +8,15 @@ from kagura import mirror, product
 
 
 class KaguraLinks(unittest.TestCase):
+    def test_yoru_short_download_name(self):
+        title = "Yoru ga Kuru! -Square of the Moon- Remastered"
+        url = "https://kaguraserver.com/KaguraGames/EN/patch/Yoru%20ga%20Kuru/Yoru%20ga%20Kuru%20EN%20Patch%20v1.05.exe"
+        self.assertTrue(product(title).endswith("/yoru-ga-kuru-square-of-the-moon-remastered-patch/"))
+        self.assertTrue(mirror(title, url))
+        self.assertFalse(mirror(title + " Demo", url))
+        self.assertFalse(mirror(title, url.replace("Kuru/", "Kuru2/")))
+        self.assertFalse(mirror(title, url.replace("Kuru%20EN", "Kuru%202%20EN")))
+
     def test_product_and_mirror(self):
         title = "Blue Moon"
         self.assertEqual(product(title), "https://www.kaguragames.com/product/blue-moon-patch/")
