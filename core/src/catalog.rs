@@ -1,3 +1,4 @@
+use crate::github::Github;
 use crate::config::Storage;
 use crate::error::{PatchVaultError, Result};
 use crate::models::{
@@ -22,6 +23,7 @@ pub fn refresh_all_sources(
         .find_account(&AccountProvider::Github)?
         .and_then(|a| a.bearer_token);
 
+    let github = Github { storage, client: &client, token: gh_token.as_deref() };
     let mut patches: Vec<PatchEntry> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
 
@@ -35,7 +37,7 @@ pub fn refresh_all_sources(
 
     // 2. Auto-discover public GitHub repositories from configured users/orgs.
     for user_src in config.github_users.iter().filter(|u| u.enabled) {
-        match discover_github_user_patches(&client, user_src, gh_token.as_deref(), &mut warnings) {
+        match discover_github_user_patches(&github, user_src, &mut warnings) {
             Ok(mut items) => patches.append(&mut items),
             Err(e) => warnings.push(format!("GitHub user '{}': {e}", user_src.username)),
         }
@@ -43,7 +45,7 @@ pub fn refresh_all_sources(
 
     // 3. Explicit GitHub repositories (`owner/repo`).
     for repo_src in config.github_repos.iter().filter(|r| r.enabled) {
-        match fetch_github_repo_patch(&client, repo_src, gh_token.as_deref()) {
+        match fetch_github_repo_patch(&github, repo_src, None) {
             Ok(Some(item)) => patches.push(item),
             Ok(None) => warnings.push(format!(
                 "GitHub repo '{}/{}': no unique patch asset. Check the release and asset_pattern.",
@@ -119,50 +121,12 @@ pub fn fetch_catalog_feed(
     Ok(out)
 }
 
-fn github_get_json(client: &Client, url: &str, gh_token: Option<&str>) -> Result<Option<Value>> {
-    let mut req = client
-        .get(url)
-        .header(ACCEPT, "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28");
-    if let Some(tok) = gh_token {
-        req = req.header(AUTHORIZATION, format!("Bearer {tok}"));
-    }
-    let resp = req.send()?;
-    if resp.status() == reqwest::StatusCode::NOT_FOUND {
-        return Ok(None);
-    }
-    if !resp.status().is_success() {
-        return Err(PatchVaultError::InvalidInput(format!(
-            "GitHub API HTTP {} for {url}",
-            resp.status()
-        )));
-    }
-    Ok(Some(resp.json()?))
-}
-
 pub(crate) fn discover_github_user_patches(
-    client: &Client,
+    github: &Github<'_>,
     user_src: &GithubUserSource,
-    gh_token: Option<&str>,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<PatchEntry>> {
-    let mut repos = Vec::new();
-    for page in 1..=100 {
-        let url = format!(
-            "https://api.github.com/users/{}/repos?per_page=100&sort=updated&page={page}",
-            user_src.username
-        );
-        let Some(val) = github_get_json(client, &url, gh_token)? else {
-            return Err(PatchVaultError::NotFound("GitHub user not found".into()));
-        };
-        let items = val.as_array().ok_or_else(|| {
-            PatchVaultError::InvalidInput("Invalid GitHub repository list".into())
-        })?;
-        repos.extend(items.iter().cloned());
-        if items.len() < 100 {
-            break;
-        }
-    }
+    let repos = github.repositories(&user_src.username)?;
     let topic_filter = user_src
         .topic
         .as_deref()
@@ -215,7 +179,7 @@ pub(crate) fn discover_github_user_patches(
             steam_appid_override: None,
             enabled: true,
         };
-        match fetch_github_repo_patch(client, &src, gh_token) {
+        match fetch_github_repo_patch(github, &src, Some(repo["description"].as_str().unwrap_or_default())) {
             Ok(Some(entry)) => entries.push(entry),
             Ok(None) => warnings.push(format!(
                 "GitHub {name}: no unique patch asset. Check the release and asset_pattern."
@@ -229,52 +193,40 @@ pub(crate) fn discover_github_user_patches(
 
 /// Fetch patch metadata from a GitHub repository (`patchvault.json` + latest release asset).
 pub fn fetch_github_repo_patch(
-    client: &Client,
+    github: &Github<'_>,
     src: &GithubRepoSource,
-    gh_token: Option<&str>,
+    description: Option<&str>,
 ) -> Result<Option<PatchEntry>> {
-    // 1. Check repo metadata for default branch & description.
-    let repo_url = format!("https://api.github.com/repos/{}/{}", src.owner, src.repo);
-    let Some(repo_meta) = github_get_json(client, &repo_url, gh_token)? else {
-        return Ok(None);
+    let repo = format!("{}/{}", src.owner, src.repo);
+    let repo_desc = match description {
+        Some(text) => text.to_owned(),
+        None => match github.api(&format!("repos/{repo}"), false) {
+            Ok(Some(meta)) => meta["description"].as_str().unwrap_or_default().to_owned(),
+            Ok(None) => return Ok(None),
+            Err(PatchVaultError::GithubLimit) => String::new(),
+            Err(e) => return Err(e),
+        },
     };
-    let repo_desc = repo_meta
-        .get("description")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-
-    // 2. Try reading `patchvault.json` from default branch.
-    let mut mreq = client.get(format!("{repo_url}/contents/patchvault.json"))
-        .header(ACCEPT, "application/vnd.github.raw+json");
-    if let Some(tok) = gh_token {
-        mreq = mreq.header(AUTHORIZATION, format!("Bearer {tok}"));
-    }
-    let response = mreq.send()?;
-    let manifest: Option<RepoPatchManifest> = if response.status() == reqwest::StatusCode::NOT_FOUND
-    {
-        None
-    } else {
-        Some(response.error_for_status()?.json()?)
-    };
-
-    // 3. Fetch latest release (or first release if prerelease).
-    let latest_url = format!(
-        "https://api.github.com/repos/{}/{}/releases/latest",
-        src.owner, src.repo
-    );
-    let release = match github_get_json(client, &latest_url, gh_token)? {
-        Some(r) => Some(r),
-        None => {
-            let list_url = format!(
-                "https://api.github.com/repos/{}/{}/releases?per_page=1",
-                src.owner, src.repo
-            );
-            github_get_json(client, &list_url, gh_token)?
-                .and_then(|v| v.as_array().and_then(|a| a.first().cloned()))
+    // Public manifests are static files. Never forward a private token to a raw URL.
+    let public_manifest = || -> Result<Option<RepoPatchManifest>> {
+        let response = github.client
+            .get(format!("https://raw.githubusercontent.com/{repo}/HEAD/patchvault.json"))
+            .send()?;
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            Ok(None)
+        } else {
+            Ok(Some(response.error_for_status()?.json()?))
         }
     };
-
+    let manifest = if github.token.is_some() {
+        match github.api(&format!("repos/{repo}/contents/patchvault.json"), true) {
+            Err(PatchVaultError::GithubLimit) => public_manifest()?,
+            result => result?.map(serde_json::from_value).transpose()?,
+        }
+    } else {
+        public_manifest()?
+    };
+    let release = github.release(&repo, None)?;
     Ok(release_patch(src, repo_desc, manifest, release))
 }
 
@@ -392,27 +344,17 @@ fn release_patch(
 }
 
 pub fn resolve_github_release_asset(
+    github: &Github<'_>,
     owner: &str,
     repo: &str,
     tag: Option<&str>,
     asset_pattern: Option<&str>,
-    gh_token: Option<&str>,
-) -> Result<(String, String)> {
-    let client = build_http_client()?;
-    let url = match tag {
-        Some(t) if !t.is_empty() && t != "latest" => {
-            format!("https://api.github.com/repos/{owner}/{repo}/releases/tags/{t}")
-        }
-        _ => format!("https://api.github.com/repos/{owner}/{repo}/releases/latest"),
-    };
-    let Some(release) = github_get_json(&client, &url, gh_token)? else {
-        return Err(PatchVaultError::NotFound(format!(
-            "No GitHub release found for {owner}/{repo}"
-        )));
-    };
-    let (_, name, dl, _) = extract_best_release_asset(Some(&release), asset_pattern);
+) -> Result<(String, String, Option<String>)> {
+    let tag = tag.filter(|t| !t.is_empty() && *t != "latest");
+    let release = github.release(&format!("{owner}/{repo}"), tag)?;
+    let (version, name, dl, _) = extract_best_release_asset(release.as_ref(), asset_pattern);
     match (name, dl) {
-        (Some(n), Some(u)) => Ok((n, u)),
+        (Some(n), Some(u)) => Ok((n, u, version)),
         _ => Err(PatchVaultError::NotFound(format!(
             "No downloadable patch asset found in latest release of {owner}/{repo}"
         ))),

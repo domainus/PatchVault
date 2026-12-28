@@ -670,29 +670,12 @@ fn acquire_payload(
                     u.clone(),
                 ),
                 _ => {
-                    let (n, u) = resolve_github_release_asset(
-                        owner,
-                        repo,
-                        tag.as_deref(),
-                        asset_name.as_deref(),
-                        gh_token.as_deref(),
-                    )?;
-                    // Also try to capture the exact release tag for future update comparisons.
                     let client = build_http_client()?;
-                    let latest_tag = fetch_github_repo_patch(
-                        &client,
-                        &GithubRepoSource {
-                            owner: owner.clone(),
-                            repo: repo.clone(),
-                            steam_appid_override: patch.steam_appid,
-                            enabled: true,
-                        },
-                        gh_token.as_deref(),
-                    )
-                    .ok()
-                    .flatten()
-                    .map(|p| p.version);
-                    (latest_tag.or_else(|| tag.clone()), n, u)
+                    let github = crate::github::Github { storage, client: &client, token: gh_token.as_deref() };
+                    let (n, u, version) = resolve_github_release_asset(
+                        &github, owner, repo, tag.as_deref(), asset_name.as_deref(),
+                    )?;
+                    (version.or_else(|| tag.clone()), n, u)
                 }
             };
             let dest = stage_root.join(sanitize_filename(&fname));
@@ -1049,7 +1032,10 @@ pub fn check_patch_update(
                 .ok()
                 .flatten()
                 .and_then(|a| a.bearer_token);
+            info.latest_version.clear();
+            info.reason = format!("Could not verify GitHub release for {owner}/{repo}. Try again later.");
             if let Ok(client) = build_http_client() {
+                let github = crate::github::Github { storage, client: &client, token: gh_token.as_deref() };
                 let src = GithubRepoSource {
                     owner: owner.clone(),
                     repo: repo.clone(),
@@ -1057,8 +1043,14 @@ pub fn check_patch_update(
                     enabled: true,
                 };
                 if let Ok(Some(mut latest)) =
-                    fetch_github_repo_patch(&client, &src, gh_token.as_deref())
+                    fetch_github_repo_patch(&github, &src, Some(""))
                 {
+                    if latest.tags.iter().any(|t| t == "custom-setup") {
+                        info.reason = "Could not verify an installable GitHub release. Review the release page.".into();
+                        return info;
+                    }
+                    info.latest_version = latest.version.clone();
+                    info.reason = "Up to date".into();
                     let new_url = match &latest.download {
                         PatchDownload::GithubRelease { download_url, .. } => download_url.clone(),
                         _ => None,
@@ -1259,6 +1251,11 @@ pub fn update_installed_patch(
         return install_patch(storage, game, &updated_patch);
     }
 
+    if matches!(installed.receipt.download, Some(PatchDownload::GithubRelease { .. }))
+        && check.latest_version.is_empty()
+    {
+        return Err(PatchVaultError::InvalidInput(check.reason));
+    }
     if installed.receipt.detected {
         return Err(PatchVaultError::InvalidInput(
             "No confirmed update for this detected patch.".into(),

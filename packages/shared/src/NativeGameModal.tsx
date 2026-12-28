@@ -304,7 +304,7 @@ export const GamePatchModal: React.FC<{
   }, [game?.appid, appid, discover]);
 
   const installed = game?.installed_patches ?? [];
-  const tracking = installed.some((i) => i.receipt.detected || i.receipt.installer);
+  const tracking = installed.some((i) => i.receipt.detected || i.receipt.installer || i.receipt.download?.kind === "github_release");
   useEffect(() => {
     if (!tracking) return;
     let active = true;

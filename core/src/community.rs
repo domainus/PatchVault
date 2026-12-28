@@ -120,7 +120,15 @@ fn public_releases(
         .timeout(Duration::from_secs(5))
         .build()?;
     let mut warnings = vec![];
-    let result = discover_github_user_patches(&client, user, None, &mut warnings);
+    let token = storage
+        .find_account(&crate::models::AccountProvider::Github)?
+        .and_then(|a| a.bearer_token);
+    let github = crate::github::Github {
+        client: &client,
+        storage,
+        token: token.as_deref(),
+    };
+    let result = discover_github_user_patches(&github, user, &mut warnings);
     if result.is_err() || (result.as_ref().is_ok_and(|v| v.is_empty()) && !warnings.is_empty()) {
         if let Some(mut cached) = old {
             cached.warnings.push(format!(

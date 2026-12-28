@@ -2,6 +2,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum PatchVaultError {
+    #[error("GitHub API rate limit reached")]
+    GithubLimit,
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 

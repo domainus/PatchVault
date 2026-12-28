@@ -1,3 +1,4 @@
+mod github;
 mod catalog;
 mod community;
 mod config;

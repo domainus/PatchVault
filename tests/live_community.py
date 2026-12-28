@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 
 root = Path(__file__).resolve().parents[1]
 core = root / "target/release/patchvault-core"
@@ -39,9 +40,17 @@ with tempfile.TemporaryDirectory(dir=root / "target") as tmp:
         "steam_root_override": str(steam), "vndb_lookup_enabled": False
     }))
 
-    def rpc(method, **params):
+    # Test the public-page path even when the machine has REST quota left.
+    (home / "cache").mkdir(exist_ok=True)
+    (home / "cache/github-public.retry").write_text(str(int(time.time()) + 3600))
+
+    def rpc(method, offline=False, **params):
+        env = dict(os.environ, HOME=tmp)
+        if offline:
+            env.update(HTTPS_PROXY="http://127.0.0.1:1", https_proxy="http://127.0.0.1:1",
+                       NO_PROXY="", no_proxy="")
         proc = subprocess.run(
-            [core, "--data-dir", home, "rpc"], env=dict(os.environ, HOME=tmp),
+            [core, "--data-dir", home, "rpc"], env=env,
             input=json.dumps(dict(method=method, params=params)), text=True, capture_output=True
         )
         reply = json.loads(proc.stdout)
@@ -72,6 +81,17 @@ with tempfile.TemporaryDirectory(dir=root / "target") as tmp:
         assert installed[Path("Save01.rvdata2")] == original[Path("Save01.rvdata2")]
         for file in receipt["files"]:
             assert installed[Path(file["relative_path"])] == file["installed_sha256"]
+        if title == "Tenka Ran RPG":
+            receipt_path = game / ".patchvault/receipts" / (patch["id"] + ".json")
+            receipt["version"] = "older-test-release"
+            receipt_path.write_text(json.dumps(receipt))
+            check = rpc("check_updates", appid=appid, refresh=False)[0]
+            assert check["update_available"] and check["latest_version"] == patch["version"], check
+            updated = rpc("update_patch", **args)
+            assert updated["payload_sha256"] == patch["sha256"]
+            failed = rpc("check_updates", appid=appid, refresh=False, offline=True)[0]
+            assert failed["reason"].startswith("Could not verify") and not failed["latest_version"], failed
+            print("Rate-limited update and offline status verified", flush=True)
         rpc("uninstall_patch", **args)
         assert original == snapshot(game)
         print(title, patch["version"], len(receipt["files"]), "files verified and restored", flush=True)
