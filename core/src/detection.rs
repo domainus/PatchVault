@@ -179,6 +179,10 @@ pub fn fingerprint(
     Ok(Some(files))
 }
 
+fn tail_range(size: u64) -> String {
+    format!("bytes={}-{}", size - LIMIT, size - 1)
+}
+
 fn index(storage: &Storage, p: &PatchEntry) -> Result<Option<Index>> {
     let mut buf = Vec::new();
     let (size, etag, modified) = match &p.download {
@@ -211,26 +215,32 @@ fn index(storage: &Storage, p: &PatchEntry) -> Result<Option<Index>> {
                 .ends_with(".zip") =>
         {
             let c = crate::publishers::build_http_client()?;
-            let mut req = c
-                .get(url)
-                .timeout(Duration::from_secs(6))
-                .header(RANGE, format!("bytes=-{LIMIT}"));
-            if url.starts_with("https://download.patch.moe/") {
-                req = attach_auth_headers(storage, req, url, None)?;
-            }
-            let mut resp = req.send()?.error_for_status()?;
-            // Some CDNs ignore suffix ranges but honor explicit byte offsets.
+            let request = |range: Option<String>| -> Result<_> {
+                let mut req = c.get(url).timeout(Duration::from_secs(6));
+                if let Some(value) = range {
+                    req = req.header(RANGE, value);
+                }
+                if url.starts_with("https://download.patch.moe/") {
+                    req = attach_auth_headers(storage, req, url, None)?;
+                }
+                Ok(req
+                    .send()
+                    .and_then(|r| r.error_for_status())
+                    .map_err(|e| e.without_url())?)
+            };
+            // GitHub's asset CDN rejects suffix ranges. With no published size,
+            // use the response headers to locate the tail before reading the body.
+            let github = matches!(p.download, PatchDownload::GithubRelease { .. })
+                || url.starts_with("https://github.com/");
+            let mut resp = request(if github {
+                p.size_bytes.filter(|n| *n > LIMIT).map(tail_range)
+            } else {
+                Some(format!("bytes=-{LIMIT}"))
+            })?;
             if resp.status().as_u16() == 200 {
                 if let Some(n) = resp.content_length().filter(|n| *n > LIMIT) {
                     drop(resp);
-                    let mut retry = c
-                        .get(url)
-                        .timeout(Duration::from_secs(6))
-                        .header(RANGE, format!("bytes={}-{}", n - LIMIT, n - 1));
-                    if url.starts_with("https://download.patch.moe/") {
-                        retry = attach_auth_headers(storage, retry, url, None)?;
-                    }
-                    resp = retry.send()?.error_for_status()?;
+                    resp = request(Some(tail_range(n)))?;
                 }
             }
             let header = |key| {
@@ -262,7 +272,11 @@ fn index(storage: &Storage, p: &PatchEntry) -> Result<Option<Index>> {
     }))
 }
 
-fn matches(root: &Path, entries: &mut [Entry]) -> Result<Option<Vec<TrackedFile>>> {
+fn matches(
+    root: &Path,
+    entries: &mut [Entry],
+    github_zip: bool,
+) -> Result<Option<Vec<TrackedFile>>> {
     if entries.is_empty() {
         return Ok(None);
     }
@@ -292,6 +306,7 @@ fn matches(root: &Path, entries: &mut [Entry]) -> Result<Option<Vec<TrackedFile>
         return Ok(None);
     }
     let mut present = 0;
+    let mut only_base_files = true;
     for e in entries.iter() {
         let mut path = root.to_path_buf();
         for part in e.name.split('/') {
@@ -302,9 +317,19 @@ fn matches(root: &Path, entries: &mut [Entry]) -> Result<Option<Vec<TrackedFile>
         }
         if path.is_file() {
             present += 1;
+            let name = e.name.to_ascii_lowercase();
+            only_base_files &=
+                name == "game.ini" || (name.starts_with("system/") && name.ends_with(".jpg"));
         }
     }
-    if present == 0 {
+    // RPG Maker configuration and button graphics can already ship with the game.
+    // Missing patch DLLs alongside just these originals are a fresh overlay.
+    let fresh_overlay = github_zip
+        && only_base_files
+        && entries
+            .iter()
+            .any(|e| e.name.to_ascii_lowercase().ends_with(".dll"));
+    if present == 0 || fresh_overlay {
         return Ok(None);
     }
     let conflict = || {
@@ -387,7 +412,12 @@ pub fn detect(storage: &Storage, game: &SteamGame, p: &PatchEntry) -> Result<boo
                 }
             }
         }
-        let Some(files) = matches(root, &mut zip.entries)? else {
+        let Some(files) = matches(
+            root,
+            &mut zip.entries,
+            p.tags.iter().any(|t| t == "github-zip"),
+        )?
+        else {
             return Ok(false);
         };
         (files, zip.etag, zip.modified, Some(zip.size))
@@ -503,6 +533,25 @@ mod tests {
     use super::*;
     use crate::installer::{check_patch_update, uninstall_patch, update_installed_patch};
     use crate::steam::inspect_game_receipts;
+
+    #[test]
+    fn github_overlay_distinguishes_stock_files_from_partial_installs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut entries = ["Game.ini", "patch.dll", "options.rb"].map(|name| Entry {
+            name: name.into(),
+            size: 1,
+            crc: crc32fast::hash(b"x"),
+        });
+        fs::write(root.join("Game.ini"), b"stock").unwrap();
+        assert!(matches(root, &mut entries, true).unwrap().is_none());
+        assert!(matches(root, &mut entries, false).is_err());
+        fs::write(root.join("patch.dll"), b"x").unwrap();
+        assert!(matches(root, &mut entries, true).is_err());
+        fs::write(root.join("Game.ini"), b"x").unwrap();
+        fs::write(root.join("options.rb"), b"x").unwrap();
+        assert_eq!(matches(root, &mut entries, true).unwrap().unwrap().len(), 3);
+    }
 
     fn archive(path: &Path, content: &[u8]) {
         let mut writer = zip::ZipWriter::new(fs::File::create(path).unwrap());

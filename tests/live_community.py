@@ -69,6 +69,8 @@ with tempfile.TemporaryDirectory(dir=root / "target") as tmp:
         game = home / title
         original = snapshot(game)
         report = rpc("discover_patches", appid=appid)
+        assert not report.get("local_conflict"), report["warnings"]
+        assert not any("Checking installed files" in w for w in report["warnings"]), report["warnings"]
         matches = [p for p in report["patches"] if p["id"].startswith("gh-domainus-")]
         assert [p["id"] for p in matches] == ["gh-domainus-" + repo], (title, report["warnings"])
         patch = matches[0]
