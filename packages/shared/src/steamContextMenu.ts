@@ -171,7 +171,7 @@ function DiscoveryItem({
         tone: "emphasis",
         ...menuActionProps(() => callbacks.onQuickInstall(appid, match.id)),
       },
-      patchLabel(`Install: ${match.patch_name} · ${match.publisher}`)
+      patchLabel(`Install${match.install_rules.python_installer ? " with Python" : ""}: ${match.patch_name} · ${match.publisher}`)
     );
   }
   const label =

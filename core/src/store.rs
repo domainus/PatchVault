@@ -3,11 +3,18 @@ use crate::{error::Result, publishers::build_http_client};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Parent {
+    pub appid: String,
+    pub name: String,
+}
+
 #[derive(Deserialize, Default)]
 pub struct Listing {
     pub name: String,
     #[serde(default)]
     pub publishers: Vec<String>,
+    pub fullgame: Option<Parent>,
 }
 
 pub fn lookup(appid: u32) -> Result<Listing> {
@@ -33,6 +40,8 @@ pub fn lookup(appid: u32) -> Result<Listing> {
 pub struct Portal {
     pub publisher: String,
     pub url: String,
+    #[serde(default)]
+    pub instructions: bool,
 }
 
 impl Listing {
@@ -68,6 +77,7 @@ impl Listing {
                 links.push(Portal {
                     publisher: label.into(),
                     url: url.into(),
+                    instructions: false,
                 });
             }
         }
@@ -79,9 +89,18 @@ impl Listing {
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "live Steam Store metadata"]
+    fn live_parent() {
+        let listing = lookup(1390150).unwrap();
+        let parent = listing.fullgame.unwrap();
+        assert_eq!(parent.appid, "1227890");
+        assert_eq!(parent.name, "Summer Memories");
+    }
+    #[test]
     fn portal_is_publisher_scoped() {
         let listing = Listing {
             name: "Moon & Sun #2".into(),
+            fullgame: None,
             publishers: vec![
                 "Kagura Games".into(),
                 "Kagura Games".into(),

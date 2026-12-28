@@ -17,6 +17,10 @@ pub struct Discovery {
     #[serde(default)]
     pub kagura_title: Option<String>,
     #[serde(default)]
+    pub kagura: Option<crate::kagura::Release>,
+    #[serde(default)]
+    pub parent: Option<crate::store::Parent>,
+    #[serde(default)]
     pub portals: Vec<crate::store::Portal>,
     pub patches: Vec<PatchEntry>,
     review: Vec<ArchiveOrgPatchFile>,
@@ -195,7 +199,7 @@ fn cache(storage: &Storage, appid: u32) -> std::path::PathBuf {
     storage
         .data_dir
         .join("cache")
-        .join(format!("discovery-v3-{appid}.json"))
+        .join(format!("discovery-v4-{appid}.json"))
 }
 
 pub fn cached(storage: &Storage, game: &SteamGame) -> Option<Discovery> {
@@ -204,7 +208,7 @@ pub fn cached(storage: &Storage, game: &SteamGame) -> Option<Discovery> {
     let ttl = if report.patches.is_empty() || !report.warnings.is_empty() {
         300
     } else {
-        21600
+        3600
     };
     (report.appid == game.appid
         && report.title == game.name
@@ -213,7 +217,8 @@ pub fn cached(storage: &Storage, game: &SteamGame) -> Option<Discovery> {
 }
 
 pub fn discover(storage: &Storage, game: &SteamGame, refresh: bool) -> Result<Discovery> {
-    let vndb_enabled = storage.load_config()?.vndb_lookup_enabled;
+    let config = storage.load_config()?;
+    let vndb_enabled = config.vndb_lookup_enabled;
     if !refresh {
         if let Some(mut report) =
             cached(storage, game).filter(|r| !vndb_enabled || !r.vndb_disabled)
@@ -229,6 +234,8 @@ pub fn discover(storage: &Storage, game: &SteamGame, refresh: bool) -> Result<Di
         title: game.name.clone(),
         checked_at: Utc::now(),
         kagura_title: None,
+        kagura: None,
+        parent: None,
         portals: vec![],
         patches: vec![],
         review: vec![],
@@ -238,6 +245,7 @@ pub fn discover(storage: &Storage, game: &SteamGame, refresh: bool) -> Result<Di
     };
     let shortcut = crate::unifideck::is_shortcut(game.appid);
     std::thread::scope(|scope| {
+        let community = scope.spawn(|| crate::community::discover(storage, &config, game, refresh));
         let store = scope.spawn(|| {
             if shortcut {
                 Ok(crate::store::Listing::default())
@@ -297,11 +305,19 @@ pub fn discover(storage: &Storage, game: &SteamGame, refresh: bool) -> Result<Di
             }
         };
         // The embedded index uses Steam AppIDs, even when the store is offline.
-        let listing = if listing.publishers.is_empty() && crate::kagura::indexed(game.appid).is_some() {
-            crate::store::Listing { name: game.name.clone(), publishers: vec!["Kagura Games".into()] }
-        } else { listing };
+        let mut listing = listing;
+        if listing.publishers.is_empty() && crate::kagura::indexed(game.appid).is_some() {
+            listing.publishers.push("Kagura Games".into());
+        }
+        if listing.name.is_empty() {
+            listing.name = game.name.clone();
+        }
+        report.parent = listing.fullgame.take().filter(|p| {
+            p.appid.parse::<u32>().is_ok_and(|id| id != 0 && id != game.appid)
+        });
         report.portals = listing.portals();
-        if report.portals.iter().any(|p| p.publisher == "Kagura Games") && !listing.name.is_empty() {
+        if report.parent.is_none() && report.portals.iter().any(|p| p.publisher == "Kagura Games") {
+            report.kagura = crate::kagura::discover(game.appid, &listing.name);
             report.kagura_title = Some(listing.name.clone());
         }
         // Prefer a publisher product page over a generic search when VNDB identifies one.
@@ -365,6 +381,11 @@ pub fn discover(storage: &Storage, game: &SteamGame, refresh: bool) -> Result<Di
                 Ok(p) => report.patches.insert(0,p),
                 Err(_) => report.warnings.push("Could not verify FAKKU's Windows patch link.".into()),
             }
+        }
+        if let Ok((links, releases, warnings)) = community.join() {
+            report.patches.extend(releases);
+            report.portals.extend(links);
+            report.warnings.extend(warnings);
         }
         report.portals.retain(|link| {
             !report
@@ -439,6 +460,8 @@ mod tests {
             title: "Blue Moon".into(),
             checked_at: Utc::now(),
             kagura_title: None,
+            kagura: None,
+            parent: None,
             portals: vec![],
             patches: vec![],
             review: vec![],

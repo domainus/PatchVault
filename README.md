@@ -22,7 +22,7 @@ Steam publisher metadata and VNDB can independently identify Shiravune titles. P
 
 ### Publisher browser checks
 
-**Kagura Games.** Decky and Millennium match Steam AppIDs to 222 English downloads in `core/src/kagura.tsv`. The index contains AppIDs, byte counts and publisher paths. No installers are bundled. Check the filename, size and edition before you choose **Download and run installer**. The combined Curse of Kubel release requires confirmation that you installed the expansion. For an unlisted title, PatchVault tries the publisher page and standard English filenames. **Check for updates** checks the index, the publisher page and the next matching version when the page is unavailable.
+**Kagura Games.** Decky and Millennium use the English Steam title and publisher to check for releases when you open a game. New titles can match without a bundled entry. The 222 English downloads in `core/src/kagura.tsv` provide known filename patterns and an offline fallback. The index contains AppIDs, byte counts and publisher paths. No installers are bundled. Check the filename, size and edition before you choose **Download and run installer**. The combined Curse of Kubel release requires confirmation that you installed the expansion. For an unlisted title, PatchVault tries the publisher page and standard English filenames. **Check for updates** checks the index, the publisher page and likely next revisions when the page is unavailable. A DLC with a Steam parent links to the installed base game separately.
 
 PatchVault checks the downloaded size against the index. Ambrosia v1.07.0, Summer Memories v3, Demons Roots v1.03 and Yoru ga Kuru! v1.05 also have recorded SHA-256 hashes and can reuse matching files in Downloads. A size or header check alone cannot authenticate an installer. To check publisher file headers and sizes, run `python3 tests/live_kagura.py 1078350 1227890` or omit the IDs to check the whole index.
 
@@ -113,6 +113,20 @@ cd plugins/millennium && mkdir -p dist && bun install && bun run build --release
 ```
 
 ## Publishing Your Own Public GitHub Patches
+
+When you open a game, PatchVault checks public projects from the PatchVault repository owner and subscribed GitHub users. It matches titles locally, including UniFiDeck shortcuts. Public release metadata is cached for an hour. Refresh the game to check sooner. A repository named `my-game-enhancement-patch` with a unique release archive can appear under **My Game** without a manifest. Title-only matches normally show **View release**. Compatible Python installers can also use **Install** after a title match.
+
+### Python setup on Linux and SteamOS
+
+Include a command like `python3 setup_game.py /path/to/game` in the release notes or set `"install_rules": {"python_installer": "setup_game.py"}` in the manifest. Publish a SHA-256 in the manifest or use a release asset with a GitHub SHA-256 digest. Local ZIP imports detect a single `apply_patch.py` or `install.py` at the archive root or inside up to two wrapper folders. Only import packages you trust. A checksum identifies a download and does not establish its safety.
+
+After you select Install or import a ZIP, PatchVault runs the entry point with the staged game folder as its sole argument. It uses system Python 3, bubblewrap and GNU timeout. The script has no network access and must run unattended within two minutes using the standard library or bundled modules. Allow disk space for a temporary copy of the loose game files. Scripts declaring a quoted `--verify` argument also run against the result in read-only mode. PatchVault tracks added and modified files for rollback. The patched game can load these files outside the sandbox when you launch it.
+
+Windows, interactive installers, protected archives and scripts that delete game files need manual setup.
+
+### Standard archive setup
+
+For direct installation, give the archive a supported layout and map it to the game’s Steam AppID.
 
 1. Create a public GitHub repository containing your patch and attach your archive (`.zip`, `.7z`, `.tar.gz`, or proxy `.dll`) to a **GitHub Release**.
 2. Drop a `patchvault.json` in the repo root (see `catalog/example-repo-patchvault.json`):

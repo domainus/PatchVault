@@ -2,7 +2,7 @@ use crate::config::Storage;
 use crate::error::{PatchVaultError, Result};
 use crate::models::{
     AccountProvider, CachedCatalog, CatalogFeedDocument, FeedSubscription, GithubRepoSource,
-    GithubUserSource, InstallRules, PatchDownload, PatchEntry, PatchSourceKind, PatchVaultConfig,
+    GithubUserSource, PatchDownload, PatchEntry, PatchSourceKind, PatchVaultConfig,
     RepoPatchManifest, SteamGame,
 };
 use crate::publishers::{build_http_client, fetch_jast_account_patches};
@@ -140,7 +140,7 @@ fn github_get_json(client: &Client, url: &str, gh_token: Option<&str>) -> Result
     Ok(Some(resp.json()?))
 }
 
-fn discover_github_user_patches(
+pub(crate) fn discover_github_user_patches(
     client: &Client,
     user_src: &GithubUserSource,
     gh_token: Option<&str>,
@@ -202,7 +202,8 @@ fn discover_github_user_patches(
                         | "fan-translation"
                         | "restoration-patch"
                 )
-            }) || name.to_ascii_lowercase().ends_with("-patch");
+            }) || ["-patch", "-patches", "-fan-translation", "-english-translation"]
+                .iter().any(|suffix| name.to_ascii_lowercase().ends_with(suffix));
             if !likely {
                 continue;
             }
@@ -237,10 +238,6 @@ pub fn fetch_github_repo_patch(
     let Some(repo_meta) = github_get_json(client, &repo_url, gh_token)? else {
         return Ok(None);
     };
-    let default_branch = repo_meta
-        .get("default_branch")
-        .and_then(|v| v.as_str())
-        .unwrap_or("main");
     let repo_desc = repo_meta
         .get("description")
         .and_then(|v| v.as_str())
@@ -248,11 +245,8 @@ pub fn fetch_github_repo_patch(
         .to_string();
 
     // 2. Try reading `patchvault.json` from default branch.
-    let manifest_url = format!(
-        "https://raw.githubusercontent.com/{}/{}/{}/patchvault.json",
-        src.owner, src.repo, default_branch
-    );
-    let mut mreq = client.get(&manifest_url);
+    let mut mreq = client.get(format!("{repo_url}/contents/patchvault.json"))
+        .header(ACCEPT, "application/vnd.github.raw+json");
     if let Some(tok) = gh_token {
         mreq = mreq.header(AUTHORIZATION, format!("Bearer {tok}"));
     }
@@ -325,18 +319,36 @@ pub fn fetch_github_repo_patch(
         .map(|m| m.description.clone())
         .filter(|d| !d.is_empty())
         .unwrap_or(repo_desc);
-    let sha256 = manifest.as_ref().and_then(|m| m.sha256.clone());
+    let mut sha256 = manifest.as_ref().and_then(|m| m.sha256.clone());
     let mut tags = manifest
         .as_ref()
         .map(|m| m.tags.clone())
         .unwrap_or_default();
+    let mut install_rules = manifest.as_ref().map(|m| m.install_rules.clone()).unwrap_or_default();
+    let notes = release.as_ref().and_then(|r| r["body"].as_str()).unwrap_or_default();
+    if install_rules.python_installer.is_none() {
+        match crate::python_setup::entrypoint(notes) {
+            Ok(script) => install_rules.python_installer = script,
+            Err(_) => tags.push("custom-setup".into()),
+        }
+    }
+    if install_rules.python_installer.is_some() {
+        if sha256.is_none() {
+            sha256 = release.as_ref()
+                .and_then(|r| r["assets"].as_array())
+                .and_then(|assets| assets.iter().find(|a| a["name"].as_str() == asset_name.as_deref()))
+                .and_then(|asset| asset["digest"].as_str()?.strip_prefix("sha256:"))
+                .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+                .map(str::to_owned);
+        }
+        if !crate::python_setup::available() || sha256.is_none() {
+            tags.push("custom-setup".into());
+        }
+    }
     if !tags.iter().any(|t| t == "github") {
         tags.push("github".into());
     }
     let category = manifest.as_ref().and_then(|m| m.category.clone());
-    let install_rules = manifest
-        .map(|m| m.install_rules)
-        .unwrap_or_else(InstallRules::default);
 
     Ok(Some(PatchEntry {
         id,

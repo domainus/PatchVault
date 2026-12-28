@@ -138,7 +138,7 @@ fn listed_version(body: &str, pattern: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn product_version(client: &Client, title: &str, pattern: &str) -> Option<String> {
+fn product_page(client: &Client, title: &str) -> Option<String> {
     let slug = title
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|s| !s.is_empty())
@@ -160,7 +160,7 @@ fn product_version(client: &Client, title: &str, pattern: &str) -> Option<String
     if body.len() > 2_000_000 {
         return None;
     }
-    listed_version(&body, pattern)
+    body.contains(BASE).then_some(body)
 }
 
 fn entry(appid: u32, title: &str, link: &str, size: u64) -> Option<PatchEntry> {
@@ -195,81 +195,155 @@ fn client() -> Option<Client> {
         .ok()
 }
 
-fn remote(appid: u32, title: &str, pattern: &str, minimum: Option<&str>) -> Option<PatchEntry> {
-    let client = client()?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let (prefix, _, suffix) = parts(pattern)?;
-    let candidates = match product_version(&client, title, pattern) {
-        Some(v) => vec![v],
-        None if minimum.is_none() => (0..=10).rev().map(|i| format!("1.{i:02}")).collect(),
-        None => {
-            // Check the next revision using the publisher's own number format.
-            let v = minimum?;
-            let last = v.rsplit('.').next()?;
-            let next = last.parse::<u32>().ok()?.checked_add(1)?;
-            vec![format!(
-                "{}{:0width$}",
-                &v[..v.len() - last.len()],
-                next,
-                width = last.len()
-            )]
-        }
+fn patterns(appid: u32, title: &str) -> Vec<String> {
+    if let Some((path, _)) = indexed(appid) {
+        return mirror(path).into_iter().collect();
+    }
+    let Some(name) = folder(appid, title) else {
+        return vec![];
     };
-    for v in candidates {
+    let dashed = name.replace(' ', "-");
+    [
+        format!("{name} EN Patch v1.00"),
+        format!("{dashed}-EN-Patch-v1"),
+    ]
+    .into_iter()
+    .flat_map(|stem| ["exe", "zip"].map(|ext| format!("{stem}.{ext}")))
+    .filter_map(|file| mirror(&format!("{name}/{file}")))
+    .collect()
+}
+
+fn from_page(body: &str, patterns: &[String]) -> Option<String> {
+    let mut links = patterns.iter().filter_map(|pattern| {
+        let v = listed_version(body, pattern)?;
+        let (prefix, _, suffix) = parts(pattern)?;
+        Some(format!("{prefix}{v}{suffix}"))
+    });
+    let first = links.next()?;
+    links.next().is_none().then_some(first)
+}
+
+fn inspect(client: &Client, link: &str) -> Option<u64> {
+    let res = client.head(link).send().ok()?;
+    if res.status() != 200 {
+        return None;
+    }
+    let mime = res
+        .headers()
+        .get("content-type")?
+        .to_str()
+        .ok()?
+        .split(';')
+        .next()?;
+    let valid = if link.ends_with(".zip") {
+        matches!(
+            mime,
+            "application/zip" | "application/octet-stream" | "application/x-zip-compressed"
+        )
+    } else {
+        matches!(
+            mime,
+            "application/x-msdownload"
+                | "application/octet-stream"
+                | "application/vnd.microsoft.portable-executable"
+                | "application/x-msdos-program"
+        )
+    };
+    let size = res
+        .headers()
+        .get("content-length")?
+        .to_str()
+        .ok()?
+        .parse::<u64>()
+        .ok()?;
+    (valid && size >= 1024).then_some(size)
+}
+
+// Persist only the mirror identity and size. Rebuild installation rules on use.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Release {
+    link: String,
+    size: u64,
+}
+
+impl Release {
+    pub fn patch(&self, appid: u32, title: &str) -> Option<PatchEntry> {
+        if !patterns(appid, title)
+            .iter()
+            .any(|p| matching_version(&self.link, p).is_some())
+        {
+            return None;
+        }
+        entry(appid, title, &self.link, self.size)
+    }
+}
+
+fn next_revisions(link: &str) -> Option<Vec<String>> {
+    let (prefix, v, suffix) = parts(link)?;
+    let mut versions = Vec::new();
+    let mut fields = v.split('.').collect::<Vec<_>>();
+    while let Some(last) = fields.pop() {
+        let next = last.parse::<u32>().ok()?.checked_add(1)?;
+        let mut values = fields.clone();
+        let change = format!("{next:0width$}", width = last.len());
+        values.push(&change);
+        let revision = values.join(".");
+        let rest = v
+            .split('.')
+            .skip(values.len())
+            .map(|x| format!(".{}", "0".repeat(x.len())))
+            .collect::<String>();
+        versions.push(format!("{prefix}{revision}{rest}{suffix}"));
+    }
+    Some(versions)
+}
+
+fn remote(appid: u32, title: &str, baseline: Option<&str>) -> Option<Release> {
+    let mut choices = patterns(appid, title);
+    if let Some(old) = baseline {
+        choices.retain(|p| matching_version(old, p).is_some());
+    }
+    let pattern = choices.first()?;
+    let client = client()?;
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let candidates = if let Some(page) = product_page(&client, title) {
+        vec![from_page(&page, &choices)?]
+    } else if let Some(old) = baseline {
+        next_revisions(old)?
+    } else {
+        // New titles can predate our index. Try standard launch filenames first.
+        let (prefix, _, suffix) = parts(pattern)?;
+        let mut links: Vec<_> = (1..=10)
+            .rev()
+            .map(|n| format!("{prefix}1.{n:02}{suffix}"))
+            .collect();
+        links.extend(choices.clone());
+        links
+    };
+    for link in candidates {
         if Instant::now() >= deadline {
             break;
         }
-        if minimum.is_some_and(|old| numbers(&v) <= numbers(old)) {
-            continue;
+        if let Some(old) = baseline {
+            if numbers(parts(&link)?.1) <= numbers(parts(old)?.1) {
+                continue;
+            }
         }
-        let link = format!("{prefix}{v}{suffix}");
-        let res = client.head(&link).send().ok()?;
-        if matches!(res.status().as_u16(), 404 | 503) {
-            continue;
+        if let Some(size) = inspect(&client, &link) {
+            return Some(Release { link, size });
         }
-        let mime = res
-            .headers()
-            .get("content-type")?
-            .to_str()
-            .ok()?
-            .split(';')
-            .next()?;
-        let valid = if link.ends_with(".zip") {
-            matches!(
-                mime,
-                "application/zip" | "application/octet-stream" | "application/x-zip-compressed"
-            )
-        } else {
-            matches!(
-                mime,
-                "application/x-msdownload"
-                    | "application/octet-stream"
-                    | "application/vnd.microsoft.portable-executable"
-                    | "application/x-msdos-program"
-            )
-        };
-        let size = res
-            .headers()
-            .get("content-length")?
-            .to_str()
-            .ok()?
-            .parse::<u64>()
-            .ok()?;
-        if res.status() != 200 || !valid || size < 1024 {
-            return None;
-        }
-        return entry(appid, title, &link, size);
     }
     None
 }
 
-pub fn discover(appid: u32, title: &str) -> Option<PatchEntry> {
-    if let Some(patch) = catalog_entry(appid, title) {
-        return Some(patch);
-    }
-    let name = folder(appid, title)?;
-    let pattern = mirror(&format!("{name}/{name} EN Patch v1.00.exe"))?;
-    remote(appid, title, &pattern, None)
+pub fn discover(appid: u32, title: &str) -> Option<Release> {
+    let saved = indexed(appid).and_then(|(path, size)| {
+        Some(Release {
+            link: mirror(path)?,
+            size,
+        })
+    });
+    remote(appid, title, saved.as_ref().map(|r| r.link.as_str())).or(saved)
 }
 
 pub fn newer(appid: u32, title: &str, old: &str) -> Option<PatchEntry> {
@@ -281,15 +355,29 @@ pub fn newer(appid: u32, title: &str, old: &str) -> Option<PatchEntry> {
         if numbers(&patch.version) > numbers(previous) {
             return Some(patch);
         }
-    } else {
-        let name = folder(appid, title)?;
-        matching_version(old, &mirror(&format!("{name}/{name} EN Patch v1.00.exe"))?)?;
     }
-    remote(appid, title, old, Some(parts(old)?.1))
+    remote(appid, title, Some(old))?.patch(appid, title)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn new_release_needs_no_index_entry() {
+        let options = patterns(42, "New Game 2!");
+        let link = mirror("New Game 2/New-Game-2-EN-Patch-v12.04.7.zip").unwrap();
+        let page = format!(r#"<a href="{link}">Mirror 1</a>"#);
+        assert_eq!(from_page(&page, &options).unwrap(), link);
+        assert!(from_page(&page, &patterns(42, "New Game")).is_none());
+        assert!(from_page(
+            &format!(r#"{page}<a href="{}">exe</a>"#, options[0]),
+            &options
+        )
+        .is_none());
+        let revisions = next_revisions(&link).unwrap();
+        assert!(revisions[0].ends_with("v12.04.8.zip"));
+        assert!(revisions[1].ends_with("v12.05.0.zip"));
+        assert!(revisions[2].ends_with("v13.00.0.zip"));
+    }
     #[test]
     fn exact_english_release_only() {
         let p = format!("{BASE}Blue%20Moon/Blue%20Moon%20EN%20Patch%20v");
@@ -331,7 +419,7 @@ mod tests {
         assert!(ids.len() >= 222);
         assert!(indexed(712840).is_none());
         for (id, v) in [(1078350, "1.07.0"), (1227890, "3"), (2495450, "1.08")] {
-            assert_eq!(discover(id, "localized").unwrap().version, v);
+            assert_eq!(catalog_entry(id, "localized").unwrap().version, v);
         }
     }
     #[test]
@@ -362,13 +450,26 @@ mod tests {
     #[test]
     fn pinned_releases_work_offline() {
         for id in [1933660, 2901150, 1078350, 1227890] {
-            assert!(discover(id, "localized").unwrap().sha256.is_some());
+            assert!(catalog_entry(id, "localized").unwrap().sha256.is_some());
         }
     }
     #[test]
     #[ignore = "live publisher check, metadata only"]
+    fn live_no_index() {
+        // A synthetic ID prevents the embedded Winter Memories mapping from participating.
+        assert!(indexed(42).is_none());
+        let release = discover(42, "Winter Memories").unwrap();
+        let patch = release.patch(42, "Winter Memories").unwrap();
+        assert!(numbers(&patch.version) >= numbers("1.08"));
+        println!("{} / {} bytes", patch.patch_name, patch.size_bytes.unwrap());
+    }
+    #[test]
+    #[ignore = "live publisher check, metadata only"]
     fn live_mirror() {
-        let p = discover(2495450, "Winter Memories").unwrap();
+        let p = discover(2495450, "Winter Memories")
+            .unwrap()
+            .patch(2495450, "Winter Memories")
+            .unwrap();
         let r = client().unwrap().head(p.homepage.unwrap()).send().unwrap();
         assert_eq!(r.status(), 200);
         assert_eq!(

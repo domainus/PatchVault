@@ -151,7 +151,7 @@ export const GamePatchModal: React.FC<{
   const [scanNumber, setScanNumber] = useState(0);
   const [downloadNote, setDownloadNote] = useState("");
 
-  const openPublisher = async (link: string) => {
+  const openPublisher = async (link: string, instructions = false) => {
     setBusy("Opening browser…");
     const started = Date.now();
     try {
@@ -164,6 +164,7 @@ export const GamePatchModal: React.FC<{
         if (client?.URL?.ExecuteSteamURL) client.URL.ExecuteSteamURL(`steam://openurl_external/${url.href}`);
         else window.open(url.href, "_blank", "noopener,noreferrer");
       }
+      if (instructions) return;
       setDownloads([]);
       setDownloadNote("Complete the browser check and save the patch to Downloads.");
       setSince(started);
@@ -323,6 +324,7 @@ export const GamePatchModal: React.FC<{
   const catalog = game?.available_patches ?? [];
   const portals = discovery?.portals ?? [];
   const kagura = discovery?.kagura_release;
+  const parent = discovery?.parent;
   const available =
     conflict || searching
       ? []
@@ -403,6 +405,14 @@ export const GamePatchModal: React.FC<{
               <>
                 {page === "Patches" && (
                   <>
+                    {parent && (
+                      <PatchRow label={parent.name} description="Base game · Review its patches separately." childrenLayout="inline">
+                        <DialogButton disabled={!!busy || !controller.getCachedGame(Number(parent.appid))}
+                          onClick={() => controller.openGameModal(Number(parent.appid))}>
+                          {controller.getCachedGame(Number(parent.appid)) ? "Base game patches" : "Base game not installed"}
+                        </DialogButton>
+                      </PatchRow>
+                    )}
                     {installed.map((inst) => {
                       const receipt = inst.receipt;
                       const upd = liveUpdates[inst.receipt.patch_id];
@@ -598,6 +608,7 @@ export const GamePatchModal: React.FC<{
                       const meta = [
                         cat,
                         sourceKindLabel(patch.source_kind),
+                        patch.install_rules.python_installer ? "Isolated Python setup" : "",
                         patch.publisher !== sourceKindLabel(patch.source_kind) && patch.publisher,
                         patch.size_bytes ? formatBytes(patch.size_bytes) : "",
                       ]
@@ -606,7 +617,7 @@ export const GamePatchModal: React.FC<{
                       return (
                         <PatchRow
                           key={patch.id}
-                          label={patch.version === "direct" ? patch.patch_name : `${patch.patch_name} (${patch.version})`}
+                          label={patch.version === "direct" || patch.patch_name.includes(patch.version) ? patch.patch_name : `${patch.patch_name} (${patch.version})`}
                           description={`${meta}${patch.description ? ` — ${patch.description}` : ""}`}
                           childrenLayout="inline"
                         >
@@ -656,7 +667,7 @@ export const GamePatchModal: React.FC<{
                           Import a patch from a file or link, or search for another release.
                         </div>
                       )}
-                    {controller.bridge.installKagura && !installed.length && !conflict && !searching &&
+                    {controller.bridge.installKagura && !parent && !installed.length && !conflict && !searching &&
                       portals.some((p) => p.publisher === "Kagura Games") && (dependencies ? (
                       <PatchRow label="Kagura Games · Patch tools" description={dependencies.description}
                         childrenLayout="below">
@@ -711,15 +722,15 @@ export const GamePatchModal: React.FC<{
                           }>Run local installer</DialogButton>
                         </PatchRow>
                       ))}
-                    {portals.map(({ publisher, url }) => (
+                    {portals.map(({ publisher, url, instructions }) => (
                       <PatchRow
                         key={url}
                         label={publisher}
-                        description="Download the patch in your browser, then return here to review the file."
+                        description={instructions ? "Review the project’s installation instructions before applying this release." : "Download the patch in your browser, then return here to review the file."}
                         childrenLayout="inline"
                       >
-                        <DialogButton disabled={!!busy} onClick={() => openPublisher(url)}>
-                          Open browser
+                        <DialogButton disabled={!!busy} onClick={() => openPublisher(url, instructions)}>
+                          {instructions ? "View release" : "Open browser"}
                         </DialogButton>
                       </PatchRow>
                     ))}

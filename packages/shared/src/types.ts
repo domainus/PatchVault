@@ -39,6 +39,7 @@ export interface AccountSummary {
 }
 
 export interface InstallRules {
+  python_installer?: string | null;
   installed_sha256?: Record<string,string>;
   archive_subpath?: string | null;
   strip_components?: number | null;
@@ -265,7 +266,8 @@ export interface BrowserDownload {
 export interface Discovery {
   kagura_release?: { name: string; size: number; requires_dlc: boolean };
   kagura_downloads?: BrowserDownload[];
-  portals?: { publisher: string; url: string }[];
+  parent?: { name: string; appid: string } | null;
+  portals?: { publisher: string; url: string; instructions?: boolean }[];
   local_conflict?: boolean;
   detected?: boolean;
   appid: number;

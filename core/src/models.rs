@@ -115,6 +115,8 @@ pub struct AccountSummary {
 /// How an archive or file is laid out relative to the Steam game's install root.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct InstallRules {
+    #[serde(default)]
+    pub python_installer: Option<String>,
     /// Paths relative to the game root and their expected SHA-256 after installation.
     #[serde(default)]
     pub installed_sha256: std::collections::BTreeMap<String,String>,

@@ -66,6 +66,9 @@ pub fn install_patch(
     game: &SteamGame,
     patch: &PatchEntry,
 ) -> Result<InstallReceipt> {
+    if patch.tags.iter().any(|t| t == "custom-setup") {
+        return Err(PatchVaultError::InvalidInput("This release uses its own setup tool. Review its GitHub instructions.".into()));
+    }
     let game_dir = PathBuf::from(&game.install_path);
     if !game_dir.exists() {
         return Err(PatchVaultError::NotFound(format!(
@@ -142,6 +145,9 @@ fn install_patch_staged(
         None
     };
 
+    if patch.install_rules.python_installer.is_some() && payload_sha256.is_none() {
+        return Err(PatchVaultError::InvalidInput("Python setup requires a checksummed archive.".into()));
+    }
     let automatic = patch.id.starts_with("auto-");
     let publisher_zip = patch.id.starts_with("shiravune-url-");
     let neko = patch.id.starts_with("nekonyan-");
@@ -188,7 +194,12 @@ fn install_patch_staged(
     }
     let fakku = crate::fakku::prepare(game, &extract_dir, stage_root, patch.id.starts_with("fakku-"))?;
     let extract_dir = if fakku { stage_root.join("overlay") } else { extract_dir };
-    let installer = crate::formats::prepare(&extract_dir, &patch.id)?;
+    let python = patch.install_rules.python_installer.is_some();
+    let installer = if python {
+        None
+    } else {
+        crate::formats::prepare(&extract_dir, &patch.id)?
+    };
     if installer.is_some()
         && (patch.install_rules.archive_subpath.is_some()
             || patch.install_rules.strip_components.is_some()
@@ -235,6 +246,12 @@ fn install_patch_staged(
             }
             source_root = only;
         }
+    }
+
+    if python {
+        source_root = crate::python_setup::prepare(game, patch, &source_root, stage_root)?;
+    } else if ["apply_patch.py", "install.py"].iter().any(|s| source_root.join(s).is_file()) {
+        return Err(PatchVaultError::InvalidInput("Use a verified Python installer release instead of copying this script.".into()));
     }
 
     if neko && source_root.join("adult.dat").is_file() {
@@ -1255,7 +1272,7 @@ pub fn update_installed_patch(
             category: None,
             description: "Re-applying patch from original source".into(),
             homepage: None,
-            sha256: None,
+            sha256: installed.receipt.payload_sha256.clone().filter(|_| installed.receipt.install_rules.python_installer.is_some()),
             size_bytes: None,
             tags: vec![],
             download: download.clone(),

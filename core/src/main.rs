@@ -1,4 +1,5 @@
 mod catalog;
+mod community;
 mod config;
 mod discovery;
 mod downloads;
@@ -10,6 +11,7 @@ mod installer;
 mod kagura;
 mod models;
 mod publishers;
+mod python_setup;
 mod steam;
 mod store;
 mod unifideck;
@@ -254,7 +256,7 @@ fn resolve_games(storage: &Storage, steam_override: Option<&str>) -> Result<(Opt
         g.available_patches = catalog
             .patches
             .iter()
-            .filter(|p| p.steam_appid == Some(g.appid))
+            .filter(|p| p.steam_appid == Some(g.appid) && !p.tags.iter().any(|t|t=="custom-setup"))
             .cloned()
             .collect();
         // Fast offline check against cached catalog so UI immediately flags known updates.
@@ -309,7 +311,7 @@ fn dispatch_rpc(
             let unbound_patches: Vec<PatchEntry> = catalog
                 .patches
                 .into_iter()
-                .filter(|p| p.steam_appid.is_none())
+                .filter(|p| p.steam_appid.is_none() && p.install_rules.python_installer.is_none() && !p.tags.iter().any(|t|t=="custom-setup"))
                 .collect();
             Ok(json!({
                 "games": games,
@@ -352,7 +354,7 @@ fn dispatch_rpc(
                 && report.portals.iter().any(|p| p.publisher == "Kagura Games")
             {
                 let title = report.kagura_title.as_deref().unwrap_or(&game.name);
-                if let Some(patch) = kagura::catalog_entry(appid, title) {
+                if let Some(patch) = report.kagura.as_ref().and_then(|r| r.patch(appid, title)) {
                     response["kagura_release"] = json!({
                         "name": patch.patch_name, "size": patch.size_bytes,
                         "requires_dlc": appid == 1269810,
@@ -381,10 +383,10 @@ fn dispatch_rpc(
                 if patch_id.starts_with("fakku-") || patch_id.starts_with("auto-") || patch_id.starts_with("nekonyan-") || patch_id.starts_with("shiravune-url-") {
                     discovery::select(storage, game, &patch_id)?
                 } else {
-                    storage.load_catalog_cache()?.patches
-                    .into_iter()
-                    .find(|p| p.id == patch_id)
-                    .ok_or_else(|| PatchVaultError::NotFound(format!("Patch '{patch_id}' not found in catalog")))?
+                    match storage.load_catalog_cache()?.patches.into_iter().find(|p| p.id == patch_id && (p.install_rules.python_installer.is_none() || p.steam_appid == Some(appid))) {
+                        Some(patch) => patch,
+                        None => discovery::select(storage, game, &patch_id)?,
+                    }
                 }
             };
 
@@ -414,11 +416,17 @@ fn dispatch_rpc(
                 .find(|g| g.appid == appid)
                 .ok_or_else(|| PatchVaultError::NotFound(format!("Steam game {appid} not found")))?;
 
-            let rules: InstallRules = params
+            let mut rules: InstallRules = params
                 .get("install_rules")
                 .and_then(|v| serde_json::from_value(v.clone()).ok())
                 .unwrap_or_default();
 
+            let archive = std::path::Path::new(&path);
+            if rules.python_installer.is_none() {
+                rules.python_installer = python_setup::local_entrypoint(archive)?;
+            }
+            let sha256 = rules.python_installer.as_ref()
+                .map(|_| steam::sha256_file(archive)).transpose()?;
             let patch = PatchEntry {
                 id: format!("local-{}-{}", appid, Utc::now().timestamp_micros()),
                 steam_appid: Some(appid),
@@ -431,7 +439,7 @@ fn dispatch_rpc(
                 category: None,
                 description: format!("Imported locally from {path}"),
                 homepage: None,
-                sha256: None,
+                sha256,
                 size_bytes: None,
                 tags: vec!["local".into()],
                 download: PatchDownload::LocalPath { path },
@@ -456,7 +464,7 @@ fn dispatch_rpc(
                 return Err(PatchVaultError::InvalidInput("Review the publisher and existing files first.".into()));
             }
             let title = report.kagura_title.as_deref().unwrap_or(&game.name);
-            let Some(patch) = kagura::discover(appid, title) else {
+            let Some(patch) = report.kagura.as_ref().and_then(|r|r.patch(appid,title)) else {
                 return Ok(Value::Null);
             };
             Ok(serde_json::to_value(install_patch(storage, game, &patch)?)?)
