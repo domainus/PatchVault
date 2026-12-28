@@ -15,6 +15,8 @@ mod publishers;
 mod python_setup;
 mod steam;
 mod store;
+#[cfg(target_os = "macos")]
+mod notproton;
 mod unifideck;
 mod shiravune;
 mod nekonyan;

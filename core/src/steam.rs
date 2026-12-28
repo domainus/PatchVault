@@ -175,6 +175,22 @@ fn parse_vdf_map(
 pub fn detect_steam_root(override_path: Option<&str>) -> Option<PathBuf> {
     if let Some(p) = override_path {
         let candidate = PathBuf::from(p);
+        // Millennium on macOS can supply the client bundle's executable folder.
+        #[cfg(target_os = "macos")]
+        if !candidate.join("steamapps").is_dir()
+            && candidate.components().any(|c| {
+                matches!(
+                    c.as_os_str().to_str(),
+                    Some("Steam.AppBundle" | "Steam.app" | "Contents")
+                )
+            })
+        {
+            return candidate
+                .ancestors()
+                .find(|p| p.join("steamapps").is_dir())
+                .map(Path::to_path_buf)
+                .or_else(|| detect_steam_root(None));
+        }
         if candidate.join("steamapps").exists() || candidate.exists() {
             return Some(candidate);
         }
@@ -346,11 +362,14 @@ pub fn scan_installed_games(steam_root: &Path) -> Result<Vec<SteamGame>> {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Some(home) = std::env::var_os("HOME") {
-        let data = PathBuf::from(home).join(".local/share");
+        let home = PathBuf::from(home);
+        let data = home.join(".local/share");
         if same_path(steam_root, &data.join("Steam"))
-            || same_path(steam_root, &data.join("../..").join(".steam/steam"))
+            || same_path(steam_root, &home.join(".steam/steam"))
+            || (cfg!(target_os = "macos")
+                && same_path(steam_root, &home.join("Library/Application Support/Steam")))
         {
             crate::unifideck::append(
                 &data.join("unifideck"),
@@ -410,21 +429,42 @@ pub fn inspect_game_receipts(
         // Older staged receipts tracked only the EXE. Verify actual game output too.
         let mut verification_rules = receipt.install_rules.clone();
         if receipt.installer.is_some() {
-            let fingerprints: &[(&str, &str)] = match (receipt.steam_appid, receipt.payload_sha256.as_deref()) {
-                (2901150, Some(crate::formats::YORU_105)) => &[
-                    ("NightRemasterPact2.afa", "42092d8ec886a35c0c894594e0f7c227afaf120ed949dca416f395f2c59fd50e"),
-                    ("NightRemaster.ain", "cb4b362ebeff7a0591c10258f4fc7533068914e9ef0343f1d7d116fa5e0d5006"),
-                    ("version.txt", "00fef940a6aaf1e03dc157bcb46b818823ad5b5928a9011d7006809f08931eb4"),
-                ],
-                (1933660, Some(crate::formats::DEMONS_103)) => &[
-                    ("www/data/CommonEvents.json", "3d83eee34dc3213de63cf2e76db281363101cc6253f71a71afc864c9e65c1287"),
-                    ("www/data/System.json", "4d6e370a2c1e2800ab21bfd15709165d2f7d560f1da5ad13a836cf20e2d7ffad"),
-                    ("www/js/plugins.js", "a2ae2025e28a8cd9c15c787939b8360124f108a9155aeebbf11274cad473b033"),
-                ],
-                _ => &[],
-            };
+            let fingerprints: &[(&str, &str)] =
+                match (receipt.steam_appid, receipt.payload_sha256.as_deref()) {
+                    (2901150, Some(crate::formats::YORU_105)) => &[
+                        (
+                            "NightRemasterPact2.afa",
+                            "42092d8ec886a35c0c894594e0f7c227afaf120ed949dca416f395f2c59fd50e",
+                        ),
+                        (
+                            "NightRemaster.ain",
+                            "cb4b362ebeff7a0591c10258f4fc7533068914e9ef0343f1d7d116fa5e0d5006",
+                        ),
+                        (
+                            "version.txt",
+                            "00fef940a6aaf1e03dc157bcb46b818823ad5b5928a9011d7006809f08931eb4",
+                        ),
+                    ],
+                    (1933660, Some(crate::formats::DEMONS_103)) => &[
+                        (
+                            "www/data/CommonEvents.json",
+                            "3d83eee34dc3213de63cf2e76db281363101cc6253f71a71afc864c9e65c1287",
+                        ),
+                        (
+                            "www/data/System.json",
+                            "4d6e370a2c1e2800ab21bfd15709165d2f7d560f1da5ad13a836cf20e2d7ffad",
+                        ),
+                        (
+                            "www/js/plugins.js",
+                            "a2ae2025e28a8cd9c15c787939b8360124f108a9155aeebbf11274cad473b033",
+                        ),
+                    ],
+                    _ => &[],
+                };
             for &(file, hash) in fingerprints {
-                verification_rules.installed_sha256.insert(file.into(), hash.into());
+                verification_rules
+                    .installed_sha256
+                    .insert(file.into(), hash.into());
             }
         }
         let mut modified_files = Vec::new();

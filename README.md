@@ -1,12 +1,12 @@
 # PatchVault
 
-Cross-platform **Decky Loader** (SteamOS / Steam Deck) and **Millennium v3** (Desktop Steam on Linux & Windows) plugins for installing, updating, and cleanly rolling back 18+ patches for owned Steam games—covering **Shiravune / Johren**, **Kagura Games**, **JAST USA**, **NekoNyan**, **Denpasoft**, **MangaGamer**, subscribable JSON patch feeds, and your own public **GitHub** patch repositories.
+Cross-platform **Decky Loader** (SteamOS / Steam Deck) and **Millennium v3** (Desktop Steam on Linux, macOS and Windows) plugins for installing, updating, and cleanly rolling back 18+ patches for owned Steam games—covering **Shiravune / Johren**, **Kagura Games**, **JAST USA**, **NekoNyan**, **Denpasoft**, **MangaGamer**, subscribable JSON patch feeds, and your own public **GitHub** patch repositories.
 
 ## Install
 
 Download a package from [Releases](https://github.com/domainus/PatchVault/releases). For Steam Deck, enable developer mode in Decky Loader and install the Decky ZIP from a local file. For desktop Steam, install the Millennium v3 `.star` package through Millennium. Use the package for the UI you run. No game or publisher patch files are included.
 
-On SteamOS, PatchVault reads UniFiDeck v3’s `games.map` and `shortcuts_registry.json` for local Windows games. It requires matching shortcut IDs and an executable under the registered working directory. PatchVault uses the executable folder and UniFiDeck’s existing Steam compatdata link. Launch a game through UniFiDeck first. Shortcut matches require review because a different store edition can have different files.
+On SteamOS, desktop Linux and macOS, PatchVault reads UniFiDeck v3’s `games.map` and `shortcuts_registry.json` for local Windows games. It requires matching shortcut IDs and an executable under the registered working directory. PatchVault uses the executable folder. Launch a game through Steam first to create its compatibility prefix. Linux uses UniFiDeck’s compatdata link. On macOS, select NotProton in Steam’s Compatibility settings before running Windows installers. Shortcut matches require review because a different store edition can have different files.
 
 ## One-click discovery
 
@@ -111,6 +111,12 @@ mkdir -p plugins/millennium/resources/bin
 cp target/release/patchvault-core plugins/millennium/resources/bin/patchvault-core
 cd plugins/millennium && mkdir -p dist && bun install && bun run build --release
 ```
+
+### macOS builds
+
+The release workflow combines Apple Silicon and Intel binaries with `lipo` and stages the signed result as `plugins/millennium/resources/bin/patchvault-core-macos` before packing the plugin on Linux. The Mac core also works standalone. Run `cargo build --locked` and `python3 tests/macos_unifideck.py target/debug/patchvault-core` on macOS to exercise discovery, installation and rollback in a temporary library.
+
+PatchVault looks for 7-Zip on PATH and in the standard Homebrew directories. Python installers require Apple’s Command Line Tools and `sandbox-exec`. They run against a disposable copy, with read-only access during verification. Windows installers run through the selected NotProton tool in the game’s existing prefix. Decky-specific wizard automation remains Linux-only.
 
 ## Publishing Your Own Public GitHub Patches
 

@@ -35,8 +35,27 @@ jobs:
           name: patchvault-core-windows-x64
           path: target/release/patchvault-core.exe
 
+  build-core-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - run: cargo test --locked
+      - run: |
+          cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+          lipo -create target/*-apple-darwin/release/patchvault-core -output patchvault-core-macos
+          codesign --force --sign - patchvault-core-macos
+          ./patchvault-core-macos --version
+          python3 tests/macos_unifideck.py ./patchvault-core-macos
+      - uses: actions/upload-artifact@v4
+        with:
+          name: patchvault-core-macos
+          path: patchvault-core-macos
+
   package-plugins:
-    needs: [build-core-linux, build-core-windows]
+    needs: [build-core-linux, build-core-windows, build-core-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -50,6 +69,11 @@ jobs:
         with:
           name: patchvault-core-windows-x64
           path: artifacts/windows
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: patchvault-core-macos
+          path: artifacts/mac
 
       - uses: pnpm/action-setup@v4
         with:
@@ -85,6 +109,7 @@ jobs:
         run: |
           mkdir -p plugins/millennium/resources/bin
           cp artifacts/linux/patchvault-core plugins/millennium/resources/bin/patchvault-core
+          cp artifacts/mac/patchvault-core-macos plugins/millennium/resources/bin/
           cp artifacts/windows/patchvault-core.exe plugins/millennium/resources/bin/patchvault-core.exe
           cd plugins/millennium
           mkdir -p dist

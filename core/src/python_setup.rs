@@ -75,6 +75,28 @@ pub fn local_entrypoint(path: &Path) -> Result<Option<String>> {
     Ok(first.map(str::to_owned))
 }
 
+#[cfg(target_os = "macos")]
+fn mac_python() -> Option<std::path::PathBuf> {
+    let output = Command::new("/usr/bin/xcrun")
+        .args(["--find", "python3"])
+        .output()
+        .ok()?;
+    let python = Path::new(std::str::from_utf8(&output.stdout).ok()?.trim())
+        .canonicalize()
+        .ok()?;
+    let binary = python
+        .parent()?
+        .parent()?
+        .join("Resources/Python.app/Contents/MacOS/Python");
+    binary.is_file().then_some(binary)
+}
+
+#[cfg(target_os = "macos")]
+pub fn available() -> bool {
+    Path::new("/usr/bin/sandbox-exec").is_file() && mac_python().is_some()
+}
+
+#[cfg(not(target_os = "macos"))]
 pub fn available() -> bool {
     cfg!(target_os = "linux")
         && ["/usr/bin/bwrap", "/usr/bin/python3", "/usr/bin/timeout"]
@@ -163,6 +185,65 @@ fn snapshot(
     Ok(inputs)
 }
 
+#[cfg(target_os = "macos")]
+fn run(package: &Path, script: &str, copy: &Path, verify: bool) -> Result<()> {
+    let python = mac_python()
+        .ok_or_else(|| invalid("Install Apple's command line tools for Python setup."))?;
+    let framework = python
+        .ancestors()
+        .nth(5)
+        .ok_or_else(|| invalid("Missing Python framework"))?;
+    let package = package.canonicalize()?;
+    let copy = copy.canonicalize()?;
+    let mut profile = include_str!("python.sb").to_string();
+    if !verify {
+        profile.push_str(r#"(allow file-write* (subpath (param "GAME")))"#);
+    }
+    let mut command = Command::new("/usr/bin/sandbox-exec");
+    command.env_clear().current_dir(&package);
+    for (key, value) in [
+        ("PYTHON", python.as_path()),
+        ("DEVELOPER", framework),
+        ("PACKAGE", &package),
+        ("GAME", &copy),
+    ] {
+        command.arg("-D").arg(format!("{key}={}", value.display()));
+    }
+    command
+        .arg("-p")
+        .arg(profile)
+        .arg(&python)
+        .arg("-BEsS")
+        .arg(package.join(script))
+        .arg(&copy)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if verify {
+        command.arg("--verify");
+    }
+    let mut child = command.spawn()?;
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(invalid(
+                    "Sandboxed Python patch setup or verification failed.",
+                ))
+            };
+        }
+        if start.elapsed().as_secs() >= 120 {
+            let _ = child.kill();
+            child.wait()?;
+            return Err(invalid("Python patch setup timed out."));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
 fn run(package: &Path, script: &str, copy: &Path, verify: bool) -> Result<()> {
     let mut command = Command::new("/usr/bin/timeout");
     command
@@ -235,7 +316,7 @@ pub fn prepare(
 ) -> Result<PathBuf> {
     if !available() {
         return Err(invalid(
-            "Isolated Python setup requires Linux, Python 3 and bubblewrap.",
+            "Isolated Python setup requires Apple command line tools and sandbox-exec on macOS, or Python 3 and bubblewrap on Linux.",
         ));
     }
     let script = patch
@@ -360,4 +441,34 @@ python3 b.py"
         assert!(entrypoint("python3 -c code").unwrap().is_none());
         assert!(entrypoint("python3 bad.py;").unwrap().is_none());
     }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn mac_sandbox_restricts_install_and_verify() {
+    let tmp = tempfile::tempdir().unwrap();
+    let game = tmp.path().join("game");
+    let package = tmp.path().join("package");
+    fs::create_dir(&game).unwrap();
+    fs::create_dir(&package).unwrap();
+    fs::write(tmp.path().join("private"), b"untouched").unwrap();
+    fs::write(
+        package.join("test.py"),
+        r#"
+import pathlib, sys
+game = pathlib.Path(sys.argv[1])
+try: (game.parent / 'private').read_bytes()
+except PermissionError: pass
+else: raise AssertionError()
+if '--verify' in sys.argv:
+    assert (game / 'file').read_text() == 'ok'
+    try: (game / 'file').write_text('bad')
+    except PermissionError: pass
+    else: raise AssertionError()
+else: (game / 'file').write_text('ok')
+"#,
+    )
+    .unwrap();
+    run(&package, "test.py", &game, false).unwrap();
+    run(&package, "test.py", &game, true).unwrap();
 }

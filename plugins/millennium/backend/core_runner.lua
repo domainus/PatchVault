@@ -81,6 +81,10 @@ function M.resolve_binary()
     local stamp_path = join_path(bin_dir, ".asset-size")
 
     local asset_key = "resources/bin/" .. bin_name
+    if not is_windows() and fs.exists("/System/Library/CoreServices/SystemVersion.plist") then
+        asset_key = "resources/bin/patchvault-core-macos"
+        stamp_path = join_path(bin_dir, ".macos-asset-size")
+    end
     local expected_size = millennium.assets.size and millennium.assets.size(asset_key) or nil
     local needs_extract = not fs.exists(unpacked_path)
 
@@ -168,7 +172,7 @@ function M.call_rpc_raw(method, params_json)
     end
     local steam_path = cached_steam_path
     local cmd_parts = { shell_quote(binary) }
-    if steam_path and steam_path ~= "" then
+    if steam_path and steam_path ~= "" and fs.exists(join_path(steam_path, "steamapps")) then
         table.insert(cmd_parts, "--steam-root")
         table.insert(cmd_parts, shell_quote(steam_path))
     end

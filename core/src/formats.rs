@@ -22,7 +22,12 @@ pub fn archive(name: &str) -> bool {
 }
 
 pub fn seven_zip() -> Result<Command> {
-    for name in ["7z", "7zz", "7za"] {
+    let tools = ["7z", "7zz", "7za"];
+    #[cfg(target_os = "macos")]
+    let tools = tools
+        .into_iter()
+        .chain(["/opt/homebrew/bin/7zz", "/usr/local/bin/7zz"]);
+    for name in tools {
         if Command::new(name)
             .arg("i")
             .stdout(Stdio::null())
@@ -334,7 +339,9 @@ pub fn launch(
     }
     #[cfg(windows)]
     let mut command = Command::new(&path);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let mut command = crate::notproton::installer(_root.ok_or_else(invalid)?, game, &path)?;
+    #[cfg(not(any(windows, target_os = "macos")))]
     let mut command = {
         if unsafe { libc::geteuid() } == 0 {
             return Err(PatchVaultError::InvalidInput(
@@ -432,11 +439,7 @@ pub fn launch(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| {
-            PatchVaultError::InvalidInput(format!(
-                "Cannot launch installer (Linux requires Protontricks or its Flatpak): {e}"
-            ))
-        })?;
+        .map_err(|e| PatchVaultError::InvalidInput(format!("Cannot launch installer: {e}")))?;
     if unattended {
         let status = child.wait()?;
         if let Some(dir) = prompt {
