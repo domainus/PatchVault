@@ -19,6 +19,10 @@ fn normalize(title: &str) -> String {
         .collect()
 }
 
+pub fn requires_game_match(patch: &PatchEntry) -> bool {
+    patch.install_rules.python_installer.is_some() || patch.tags.iter().any(|t| t == "github-zip")
+}
+
 fn matches(game: &SteamGame, patch: &PatchEntry) -> bool {
     if let Some(id) = patch.steam_appid.filter(|id| *id != 0) {
         return id == game.appid;
@@ -29,6 +33,33 @@ fn matches(game: &SteamGame, patch: &PatchEntry) -> bool {
 fn title_matches(title: &str, repo: &str, description: &str) -> bool {
     let project = normalize(repo);
     let game_title = normalize(title);
+    // A publisher may use an acronym in the repo and the full edition in its description.
+    let lower = description.to_lowercase();
+    if let Some((_, target)) = lower.rsplit_once(" for ") {
+        let title = target.split(" (").next().unwrap_or_default();
+        let full = normalize(title);
+        let short = repo.split('-').next().unwrap_or_default().to_lowercase();
+        let initials: String = title
+            .split_whitespace()
+            .filter_map(|w| w.chars().next())
+            .collect();
+        if short.len() >= 3
+            && initials.starts_with(&short)
+            && (game_title == full || game_title == short)
+        {
+            return true;
+        }
+        if full.len() >= 4 && project.starts_with(&full) && game_title == full {
+            return true;
+        }
+        if game_title.starts_with("rj")
+            && game_title.len() >= 8
+            && game_title[2..].bytes().all(|b| b.is_ascii_digit())
+            && target.contains(&format!("({game_title})"))
+        {
+            return true;
+        }
+    }
     let base = [
         "enhancementpatch",
         "englishtranslation",
@@ -72,7 +103,7 @@ fn public_releases(
     let path = storage
         .data_dir
         .join("cache")
-        .join(format!("public-v2-{key}-{topic}.json"));
+        .join(format!("public-v3-{key}-{topic}.json"));
     let old: Option<CachedCatalog> = fs::read(&path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok());
@@ -143,9 +174,12 @@ pub fn discover(
             Err(_) => warnings.push(format!("GitHub @{} is unavailable.", user.username)),
         }
     }
+    // The per-owner refresh supersedes older subscribed catalog entries.
+    let patches: std::collections::BTreeMap<_, _> =
+        patches.into_iter().map(|p| (p.id.clone(), p)).collect();
     let mut links = std::collections::BTreeMap::new();
     let mut direct = std::collections::BTreeMap::new();
-    for mut p in patches {
+    for mut p in patches.into_values() {
         if p.source_kind != PatchSourceKind::GithubRepo || !matches(game, &p) {
             continue;
         }
@@ -156,7 +190,7 @@ pub fn discover(
         else {
             continue;
         };
-        if (p.steam_appid == Some(game.appid) || p.install_rules.python_installer.is_some())
+        if (p.steam_appid == Some(game.appid) || requires_game_match(&p))
             && !p.tags.iter().any(|t| t == "custom-setup")
         {
             p.steam_appid = Some(game.appid);
@@ -192,6 +226,20 @@ pub fn discover(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn abbreviated_repo_preserves_edition() {
+        let repo = "mgq-save-anywhere-patch";
+        let desc = "Patcher for Monster Girl Quest! Complete Trilogy (English)";
+        assert!(title_matches(
+            "Monster Girl Quest! Complete Trilogy",
+            repo,
+            desc
+        ));
+        assert!(title_matches("MGQ", repo, desc));
+        assert!(!title_matches("Monster Girl Quest! Part 1", repo, desc));
+        assert!(!title_matches("Monster Girl Quest! Paradox", repo, desc));
+    }
+
     #[test]
     fn title_matching_keeps_edition_and_sequel() {
         let repo = "tenka-ran-enhancement-patch";

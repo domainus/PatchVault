@@ -68,7 +68,21 @@ assert (g / 'original.txt').read_text() == 'base'
     assert original.read_text() == "updated" and (game / "new.txt").exists()
     install('sys.exit(1)', fail=True)
     assert original.read_text() == "updated"
+    # A later release from the same repository can switch to a plain ZIP.
+    overlay = base / "overlay.zip"
+    with zipfile.ZipFile(overlay, "w") as package:
+        package.writestr("original.txt", "zip update")
+        package.writestr("scaler.dll", "fixture")
+    patch = dict(id="example", steam_appid=123, game_title="Example", patch_name="Example patch",
+                 publisher="Example", version="2", source_kind="github_repo", tags=["github-zip"],
+                 source_label="Test", sha256=hashlib.sha256(overlay.read_bytes()).hexdigest(),
+                 download=dict(kind="local_path", path=str(overlay)), install_rules={})
+    receipt = rpc("install_patch", patch=patch)["result"]
+    assert not receipt["install_rules"].get("python_installer")
+    assert original.read_text() == "zip update" and not (game / "new.txt").exists()
+    assert (game / "scaler.dll").is_file()
     rpc("uninstall_patch", patch_id="example")
+    assert not (game / "scaler.dll").exists()
     assert original.read_text() == "base" and not (game / "new.txt").exists()
     assert outside.read_text() == "private"
     print("Python isolation, hash checks, failed verification, update and rollback passed")

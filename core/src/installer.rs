@@ -361,13 +361,16 @@ fn install_patch_staged(
             ));
         }
     }
-    if fakku || automatic || publisher_zip || neko || detected.is_some() || staged {
+    let github_zip = patch.tags.iter().any(|t| t == "github-zip");
+    let reject_collisions = fakku || automatic || publisher_zip || neko || detected.is_some() || staged;
+    if github_zip || reject_collisions {
         for entry in WalkDir::new(&source_root) {
             let entry = entry.map_err(|e| PatchVaultError::Archive(e.to_string()))?;
             let rel = entry.path().strip_prefix(&source_root).unwrap();
             let target = safe_join(&target_root, rel)?;
             if target.is_symlink()
-                || (entry.file_type().is_file()
+                || (reject_collisions
+                    && entry.file_type().is_file()
                     && target.exists()
                     && !game.installed_patches.iter().any(|i| {
                         i.receipt.patch_id == patch.id
@@ -1067,7 +1070,9 @@ pub fn check_patch_update(
                         (Some(nu), Some(ou)) => nu != ou,
                         _ => false,
                     };
-                    if tag_changed || asset_changed {
+                    let digest_changed = latest.sha256.as_ref().zip(receipt.payload_sha256.as_ref())
+                        .is_some_and(|(new, old)| !new.eq_ignore_ascii_case(old));
+                    if tag_changed || asset_changed || digest_changed {
                         latest.id = receipt.patch_id.clone();
                         info.update_available = true;
                         info.latest_version = latest.version.clone();
@@ -1203,6 +1208,13 @@ fn find_matching_catalog_patch<'a>(
     receipt: &InstallReceipt,
     catalog_patches: &'a [PatchEntry],
 ) -> Option<&'a PatchEntry> {
+    // A subscribed catalog can predate the release installed through title discovery.
+    // Use the repository recorded in the receipt for live GitHub updates.
+    if receipt.source_kind == crate::models::PatchSourceKind::GithubRepo
+        && matches!(receipt.download, Some(PatchDownload::GithubRelease { .. }))
+    {
+        return None;
+    }
     if let Some(exact) = catalog_patches.iter().find(|p| p.id == receipt.patch_id) {
         return Some(exact);
     }

@@ -81,7 +81,7 @@ def check(base):
         cache = base / "cache"
         cache.mkdir(exist_ok=True)
         # Keep the test offline, using a cached empty search and a local catalog source.
-        (cache / "discovery-v4-123.json").write_text(
+        (cache / "discovery-v5-123.json").write_text(
             json.dumps(
                 dict(
                     appid=123,

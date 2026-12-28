@@ -261,6 +261,9 @@ fn resolve_games(storage: &Storage, steam_override: Option<&str>) -> Result<(Opt
             .collect();
         // Fast offline check against cached catalog so UI immediately flags known updates.
         for inst in &mut g.installed_patches {
+            if matches!(inst.receipt.download, Some(PatchDownload::GithubRelease { .. })) {
+                continue;
+            }
             if let Some(cat) = catalog.patches.iter().find(|p| p.id == inst.receipt.patch_id) {
                 let ver_changed = !cat.version.is_empty()
                     && cat.version != "latest"
@@ -311,7 +314,7 @@ fn dispatch_rpc(
             let unbound_patches: Vec<PatchEntry> = catalog
                 .patches
                 .into_iter()
-                .filter(|p| p.steam_appid.is_none() && p.install_rules.python_installer.is_none() && !p.tags.iter().any(|t|t=="custom-setup"))
+                .filter(|p| p.steam_appid.is_none() && !community::requires_game_match(p) && !p.tags.iter().any(|t| t == "custom-setup"))
                 .collect();
             Ok(json!({
                 "games": games,
@@ -383,10 +386,13 @@ fn dispatch_rpc(
                 if patch_id.starts_with("fakku-") || patch_id.starts_with("auto-") || patch_id.starts_with("nekonyan-") || patch_id.starts_with("shiravune-url-") {
                     discovery::select(storage, game, &patch_id)?
                 } else {
-                    match storage.load_catalog_cache()?.patches.into_iter().find(|p| p.id == patch_id && (p.install_rules.python_installer.is_none() || p.steam_appid == Some(appid))) {
-                        Some(patch) => patch,
-                        None => discovery::select(storage, game, &patch_id)?,
-                    }
+                    let discovered = discovery::select(storage, game, &patch_id);
+                    discovered.or_else(|expired| {
+                        storage.load_catalog_cache()?.patches.into_iter().find(|p| {
+                            p.id == patch_id && (p.steam_appid == Some(appid)
+                                || !community::requires_game_match(p))
+                        }).ok_or(expired)
+                    })?
                 }
             };
 

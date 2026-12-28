@@ -199,7 +199,7 @@ fn cache(storage: &Storage, appid: u32) -> std::path::PathBuf {
     storage
         .data_dir
         .join("cache")
-        .join(format!("discovery-v4-{appid}.json"))
+        .join(format!("discovery-v5-{appid}.json"))
 }
 
 pub fn cached(storage: &Storage, game: &SteamGame) -> Option<Discovery> {

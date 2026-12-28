@@ -275,14 +275,21 @@ pub fn fetch_github_repo_patch(
         }
     };
 
+    Ok(release_patch(src, repo_desc, manifest, release))
+}
+
+fn release_patch(
+    src: &GithubRepoSource,
+    repo_desc: String,
+    manifest: Option<RepoPatchManifest>,
+    release: Option<Value>,
+) -> Option<PatchEntry> {
     let (tag, asset_name, download_url, size_bytes) = extract_best_release_asset(
         release.as_ref(),
         manifest.as_ref().and_then(|m| m.asset_pattern.as_deref()),
     );
 
-    if download_url.is_none() {
-        return Ok(None);
-    }
+    download_url.as_ref()?;
 
     let id = manifest
         .as_ref()
@@ -332,16 +339,24 @@ pub fn fetch_github_repo_patch(
             Err(_) => tags.push("custom-setup".into()),
         }
     }
+    if sha256.is_none() {
+        sha256 = release.as_ref()
+            .and_then(|r| r["assets"].as_array())
+            .and_then(|assets| assets.iter().find(|a| a["name"].as_str() == asset_name.as_deref()))
+            .and_then(|asset| asset["digest"].as_str()?.strip_prefix("sha256:"))
+            .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(str::to_owned);
+    }
     if install_rules.python_installer.is_some() {
-        if sha256.is_none() {
-            sha256 = release.as_ref()
-                .and_then(|r| r["assets"].as_array())
-                .and_then(|assets| assets.iter().find(|a| a["name"].as_str() == asset_name.as_deref()))
-                .and_then(|asset| asset["digest"].as_str()?.strip_prefix("sha256:"))
-                .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
-                .map(str::to_owned);
-        }
         if !crate::python_setup::available() || sha256.is_none() {
+            tags.push("custom-setup".into());
+        }
+    } else if manifest.is_none()
+        && asset_name.as_deref().is_some_and(|n| n.to_ascii_lowercase().ends_with(".zip"))
+    {
+        if sha256.is_some() {
+            tags.push("github-zip".into());
+        } else {
             tags.push("custom-setup".into());
         }
     }
@@ -350,7 +365,7 @@ pub fn fetch_github_repo_patch(
     }
     let category = manifest.as_ref().and_then(|m| m.category.clone());
 
-    Ok(Some(PatchEntry {
+    Some(PatchEntry {
         id,
         steam_appid,
         game_title,
@@ -373,7 +388,7 @@ pub fn fetch_github_repo_patch(
             download_url,
         },
         install_rules,
-    }))
+    })
 }
 
 pub fn resolve_github_release_asset(
@@ -454,6 +469,71 @@ fn extract_best_release_asset(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn manifestless_zip_matches_installs_updates_and_restores() {
+        use crate::{community, installer, steam};
+        use std::{fs, io::Write};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let storage = Storage::new(Some(tmp.path().join("storage"))).unwrap();
+        let root = tmp.path().join("game");
+        fs::create_dir_all(root.join("Data")).unwrap();
+        let script = root.join("Data/Scripts.rvdata2");
+        fs::write(&script, b"original").unwrap();
+        let mut game: SteamGame = serde_json::from_value(serde_json::json!({
+            "appid": 123, "name": "Example RPG", "install_dir": "game",
+            "install_path": root, "library_path": tmp.path(), "size_on_disk": 8
+        })).unwrap();
+        let src = GithubRepoSource {
+            owner: "domainus".into(), repo: "example-enhancement-patch".into(),
+            enabled: true, steam_appid_override: None,
+        };
+        let archive = tmp.path().join("patch.zip");
+        for version in ["v1", "v2"] {
+            let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("Data/Scripts.rvdata2", opts).unwrap();
+            zip.write_all(version.as_bytes()).unwrap();
+            zip.start_file("scaler.dll", opts).unwrap();
+            zip.write_all(b"fixture").unwrap();
+            zip.finish().unwrap();
+            let digest = steam::sha256_file(&archive).unwrap();
+            let release = serde_json::json!({"tag_name": version, "assets": [{
+                "name": "patch.ZIP", "digest": format!("sha256:{digest}"),
+                "browser_download_url": "https://github.com/domainus/example-enhancement-patch/releases/download/test/patch.ZIP"
+            }]});
+            let entry = release_patch(&src, "Patch for Example RPG".into(), None, Some(release)).unwrap();
+            assert_eq!(entry.sha256.as_ref(), Some(&digest));
+            assert!(entry.steam_appid.is_none());
+            let cache = CachedCatalog {
+                refreshed_at: Some(Utc::now()), patches: vec![entry], warnings: vec![],
+            };
+            let path = storage.data_dir.join("cache/public-v3-domainus-.json");
+            crate::config::write_atomic(&path, &serde_json::to_vec(&cache).unwrap(), false).unwrap();
+            let (links, mut direct, warnings) =
+                community::discover(&storage, &PatchVaultConfig::default(), &game, false);
+            assert!(links.is_empty() && warnings.is_empty());
+            let mut patch = direct.pop().unwrap();
+            assert_eq!(patch.steam_appid, Some(game.appid));
+            assert!(patch.install_rules.python_installer.is_none());
+            // Substitute the local fixture only at the download boundary.
+            patch.download = PatchDownload::LocalPath { path: archive.display().to_string() };
+            if version == "v1" {
+                installer::install_patch(&storage, &game, &patch).unwrap();
+            } else {
+                let id = &game.installed_patches[0].receipt.patch_id;
+                installer::update_installed_patch(&storage, &game, id, &[patch]).unwrap();
+            }
+            game.installed_patches = steam::inspect_game_receipts(&root, None);
+            assert_eq!(game.installed_patches.len(), 1);
+            assert_eq!(game.installed_patches[0].receipt.version, version);
+            assert_eq!(fs::read(&script).unwrap(), version.as_bytes());
+        }
+        installer::uninstall_patch(&game, &game.installed_patches[0].receipt.patch_id).unwrap();
+        assert_eq!(fs::read(&script).unwrap(), b"original");
+        assert!(!root.join("scaler.dll").exists());
+    }
+
     #[test]
     fn release_ambiguity_requires_asset_pattern() {
         let release = serde_json::json!({"assets":[{"name":"en.zip.sha256"},{"name":"en.zip"},{"name":"jp.zip"}]});

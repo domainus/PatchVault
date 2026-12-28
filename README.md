@@ -114,7 +114,7 @@ cd plugins/millennium && mkdir -p dist && bun install && bun run build --release
 
 ## Publishing Your Own Public GitHub Patches
 
-When you open a game, PatchVault checks public projects from the PatchVault repository owner and subscribed GitHub users. It matches titles locally, including UniFiDeck shortcuts. Public release metadata is cached for an hour. Refresh the game to check sooner. A repository named `my-game-enhancement-patch` with a unique release archive can appear under **My Game** without a manifest. Title-only matches normally show **View release**. Compatible Python installers can also use **Install** after a title match.
+When you open a game, PatchVault checks public projects from the PatchVault repository owner and subscribed GitHub users. It matches titles locally, including UniFiDeck shortcuts. Public release metadata is cached for an hour. Refresh the game to check sooner. A repository named `my-game-enhancement-patch` with a unique release archive can appear under **My Game** without a manifest. For one-click installation without a manifest, publish one ZIP as the only installable release asset. Use the same repository for updates. Put files at their game-relative paths inside the ZIP, for example `Data/Scripts.rvdata2` and `tr_scaler.dll`. GitHub supplies the SHA-256 digest. PatchVault checks it before installation. A matching game can use **Install** or **Update**, including when the previous version used Python. Multiple installable assets require an explicit asset pattern. Other title-only matches show **View release** unless they use a compatible Python installer.
 
 ### Python setup on Linux and SteamOS
 
