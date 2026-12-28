@@ -193,6 +193,30 @@ def check(base):
         detect(archive)
         (game / data.name).write_bytes(b"original")
         print(suffix, "detection, overlay and rollback passed")
+    marker = game / "installed.dat"
+    rules = {"installed_sha256": {"installed.dat": hashlib.sha256(b"ok").hexdigest()}}
+    for automatic in (False, True):
+        source = base / "inno.exe"
+        source.write_bytes(setup.read_bytes() + b"Inno Setup Setup Data (6.2.2)")
+        item = rpc("install_local", path=str(source), install_rules=rules)
+        patch = item["patch_id"]
+        exe = game / item["installer"]
+        assert not rpc("delete_installer", patch_id=patch) and exe.exists()
+        marker.write_bytes(b"ok")
+        if automatic:
+            (base / "config.json").write_text(json.dumps({
+                "steam_root_override": str(steam), "delete_verified_installers": True
+            }))
+            rpc("launch_installer", patch_id=patch)
+            args.unlink()
+        else:
+            assert rpc("delete_installer", patch_id=patch)
+        status = rpc("scan_library")["games"][0]["installed_patches"][0]
+        assert status["installer_verified"] and not status["receipt"]["files"]
+        assert source.exists() and not exe.exists() and marker.read_bytes() == b"ok"
+        rpc("uninstall_patch", patch_id=patch)
+        marker.unlink()
+    print("Verified installer cleanup, retained source and tracking passed")
     bundle = base / "bundle.zip"
     with zipfile.ZipFile(bundle, "w") as package:
         package.write(setup, "setup.exe")

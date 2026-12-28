@@ -128,19 +128,69 @@ class Plugin:
         _, existing = await command("xdotool", "search", *search)
         if existing:
             raise RuntimeError("Close Firefox, then select Open browser again.")
-        await asyncio.create_subprocess_exec(
-            "flatpak", "run", "org.mozilla.firefox", "--new-window", url,
-            env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL, start_new_session=True,
-        )
-        _, window = await command("xdotool", "search", "--sync", *search, timeout=15)
-        # Associate only the new Firefox window with Steam's Gaming Mode UI.
-        if not window.isdecimal():
-            raise RuntimeError("Could not identify the publisher window.")
+        bus = ("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Status", "IsEnabled")
+        _, previous = await command("busctl", "--user", "get-property", *bus)
+        if previous == "b false":
+            await command("busctl", "--user", "set-property", *bus, "b", "true")
+        try:
+            await asyncio.create_subprocess_exec(
+                "flatpak", "run", "org.mozilla.firefox", "--new-window", url,
+                env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL, start_new_session=True,
+            )
+            _, window = await command("xdotool", "search", "--sync", *search, timeout=15)
+            # Associate only the new Firefox window with Steam's Gaming Mode UI.
+            if not window.isdecimal():
+                raise RuntimeError("Could not identify the publisher window.")
+            await self._first_run(window, command)
+        finally:
+            if previous == "b false":
+                await command("busctl", "--user", "set-property", *bus, "b", "false")
         code, _ = await command("xprop", "-id", window, "-f", "STEAM_GAME", "32c", "-set", "STEAM_GAME", "769")
         if code:
             raise RuntimeError("Cannot show Firefox. Try Desktop Mode.")
         return window
+
+    async def firefox_choice(self, session: str, answer: str) -> bool:
+        prompt = getattr(self, "_firefox_prompt", None)
+        if not prompt or prompt[0] != session or prompt[1].done():
+            return False
+        if answer not in ("continue", "review", "cancel"):
+            return False
+        prompt[1].set_result(answer)
+        return True
+
+    async def _first_run(self, window, command):
+        import secrets
+        session = None
+        proc = None
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "/usr/bin/python3", "-I", str(Path(decky.DECKY_PLUGIN_DIR) / "kagura.py"),
+                "--welcome", env=self._session_env(), stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+            line = await asyncio.wait_for(proc.stdout.readline(), 12)
+            if not line:
+                return
+            session = secrets.token_hex(12)
+            future = asyncio.get_running_loop().create_future()
+            self._firefox_prompt = (session, future)
+            await decky.emit("firefox_welcome", session, json.loads(line))
+            try:
+                answer = await asyncio.wait_for(future, 180)
+            except asyncio.TimeoutError:
+                answer = "cancel"
+            await asyncio.wait_for(proc.communicate((answer + "\n").encode()), 6)
+            if answer == "cancel":
+                await command("xdotool", "windowfocus", window, "key", "--window", window, "ctrl+w")
+                raise RuntimeError("Firefox setup cancelled. You can still import a patch.")
+        finally:
+            if session:
+                self._firefox_prompt = None
+                await decky.emit("firefox_closed", session)
+            if proc and proc.returncode is None:
+                proc.kill()
+                await proc.wait()
 
     async def install_kagura(self, appid: int) -> Dict[str, Any]:
         """Only the publisher's exact product and English installer qualify."""
@@ -153,8 +203,11 @@ class Plugin:
             p["publisher"] == "Kagura Games" for p in report.get("portals", [])
         ):
             raise RuntimeError("Could not verify the game and publisher.")
+        verified = await self._rpc("install_verified_kagura", {"appid": appid})
+        if verified:
+            return verified
         import re
-        title = game["name"]
+        title = report.get("kagura_title") or game["name"]
         slug = "-".join(re.findall("[a-z0-9]+", title.lower()))
         if not slug:
             raise RuntimeError("Use the publisher search for this title.")
@@ -174,7 +227,7 @@ class Plugin:
 
         window = await self._open_window(page)
         if not window:
-            raise RuntimeError("Install Firefox from Discover or use Open browser.")
+            raise RuntimeError("No direct match. Install Firefox under Patch tools or import the download.")
         previous = await access("get-property")
         try:
             if previous == b"b false":
@@ -290,6 +343,11 @@ class Plugin:
             (folder / answer).touch()
             return None
         return {"session": folder.name, "text": (folder / "license.txt").read_text(encoding="utf-16-le")}
+
+    async def delete_installer(self, appid: int, patch_id: str) -> bool:
+        if getattr(self, "_prompt", None):
+            raise RuntimeError("Wait for setup to finish.")
+        return await self._rpc("delete_installer", {"appid": appid, "patch_id": patch_id})
 
     async def uninstall_patch(self, appid: int, patch_id: str) -> Dict[str, Any]:
         decky.logger.info(f"Uninstalling patch {patch_id} for appid {appid}")

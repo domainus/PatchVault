@@ -66,6 +66,65 @@ def find_link(desktop, title, atspi, on_verified=None):
         raise ValueError("Multiple matching installers. Choose the correct release manually.")
 
 
+def welcome(desktop, atspi):
+    """Read only Firefox's own welcome dialog. Never act on web content."""
+    def visit(node, depth=0, spotlight=False):
+        if not node or depth > 14:
+            return
+        role = node.get_role()
+        if role == atspi.Role.APPLICATION and node.get_name().lower() != "firefox":
+            return
+        if role == atspi.Role.DOCUMENT_WEB:
+            return
+        if role == atspi.Role.DIALOG and node.get_name() == "chrome://browser/content/spotlight.html":
+            spotlight = True
+        if spotlight and role == atspi.Role.ALERT:
+            text = node.get_name()
+            if text.startswith("Welcome to Firefox ") and "Firefox Terms of Use" in text and "Privacy Notice" in text:
+                yield node
+        for i in range(node.get_child_count()):
+            yield from visit(node.get_child_at_index(i), depth + 1, spotlight)
+
+    dialogs = list(visit(desktop))
+    return dialogs[0] if len(dialogs) == 1 else None
+
+
+def first_run():
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi, GLib
+    loop = GLib.MainLoop()
+
+    def inspect():
+        try:
+            alert = welcome(Atspi.get_desktop(0), Atspi)
+            if not alert:
+                return True
+            text = alert.get_name()
+            print(json.dumps(text), flush=True)
+            if sys.stdin.readline().strip() == "continue":
+                current = welcome(Atspi.get_desktop(0), Atspi)
+                if current and current.get_name() == text:
+                    def buttons(node, depth=0):
+                        if not node or depth > 10 or node.get_role() == Atspi.Role.DOCUMENT_WEB:
+                            return
+                        if node.get_role() == Atspi.Role.PUSH_BUTTON and node.get_name() == "Continue":
+                            yield node
+                        for i in range(node.get_child_count()):
+                            yield from buttons(node.get_child_at_index(i), depth + 1)
+                    matches = list(buttons(current))
+                    if len(matches) == 1:
+                        matches[0].do_action(0)
+            loop.quit()
+            return False
+        except GLib.Error:
+            return True
+
+    GLib.timeout_add(250, inspect)
+    GLib.timeout_add_seconds(8, loop.quit)
+    loop.run()
+
+
 def main(title, window):
     import gi
     gi.require_version("Atspi", "2.0")
@@ -106,4 +165,7 @@ def main(title, window):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    if sys.argv[1:] == ["--welcome"]:
+        first_run()
+    else:
+        main(sys.argv[1], sys.argv[2])

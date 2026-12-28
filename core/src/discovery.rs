@@ -15,6 +15,8 @@ pub struct Discovery {
     title: String,
     checked_at: DateTime<Utc>,
     #[serde(default)]
+    pub kagura_title: Option<String>,
+    #[serde(default)]
     pub portals: Vec<crate::store::Portal>,
     pub patches: Vec<PatchEntry>,
     review: Vec<ArchiveOrgPatchFile>,
@@ -226,6 +228,7 @@ pub fn discover(storage: &Storage, game: &SteamGame, refresh: bool) -> Result<Di
         appid: game.appid,
         title: game.name.clone(),
         checked_at: Utc::now(),
+        kagura_title: None,
         portals: vec![],
         patches: vec![],
         review: vec![],
@@ -294,6 +297,9 @@ pub fn discover(storage: &Storage, game: &SteamGame, refresh: bool) -> Result<Di
             }
         };
         report.portals = listing.portals();
+        if report.portals.iter().any(|p| p.publisher == "Kagura Games") && !listing.name.is_empty() {
+            report.kagura_title = Some(listing.name.clone());
+        }
         // Prefer a publisher product page over a generic search when VNDB identifies one.
         if let Some(vn) = &report.vndb {
             for link in &mut report.portals {
@@ -428,6 +434,7 @@ mod tests {
             appid: 42,
             title: "Blue Moon".into(),
             checked_at: Utc::now(),
+            kagura_title: None,
             portals: vec![],
             patches: vec![],
             review: vec![],

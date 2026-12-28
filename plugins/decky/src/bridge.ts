@@ -78,6 +78,7 @@ export const deckyBridge: PatchVaultBridge = {
   installUrl: (appid, url) => rpcInstallUrl(appid, url),
   installLocal: (appid, path, name) => rpcInstallLocal(appid, path, name),
   launchInstaller: (appid, patchId, manual = false) => rpcLaunchInstaller(appid, patchId, manual),
+  deleteInstaller: callable<[number, string], boolean>("delete_installer"),
   uninstallPatch: (appid, patchId) => rpcUninstallPatch(appid, patchId),
   checkUpdates: (appid, refresh = true) => rpcCheckUpdates(appid, refresh),
   updatePatch: (appid, patchId) => rpcUpdatePatch(appid, patchId),

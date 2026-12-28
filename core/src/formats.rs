@@ -72,7 +72,7 @@ fn check_pe(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn root_installer_name(id: &str) -> String {
+pub(crate) fn root_installer_name(id: &str) -> String {
     format!("PatchVault-{}.exe", crate::steam::sanitize_id(id))
 }
 
@@ -267,7 +267,7 @@ pub fn launch(
     _games: &[SteamGame],
     _settings: &Path,
     manual: bool,
-) -> Result<()> {
+) -> Result<bool> {
     let invalid =
         || PatchVaultError::InvalidInput("Installer missing or modified. Prepare it again.".into());
     let receipt = &game
@@ -330,7 +330,7 @@ pub fn launch(
             .iter()
             .any(|f| f.relative_path == rel && f.installed_sha256.as_deref() == Some(YORU_105))
     {
-        return run_yoru(_root.ok_or_else(invalid)?, _games, game, &path);
+        return run_yoru(_root.ok_or_else(invalid)?, _games, game, &path).map(|_| true);
     }
     #[cfg(windows)]
     let mut command = Command::new(&path);
@@ -451,7 +451,7 @@ pub fn launch(
                 "Installer exited with {status}. Check the game before using Open wizard."
             )));
         }
-        return Ok(());
+        return Ok(true);
     }
     // Report immediate launcher failures without blocking Steam on an interactive wizard.
     std::thread::sleep(std::time::Duration::from_millis(180));
@@ -462,7 +462,7 @@ pub fn launch(
             )));
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 #[cfg(all(test, target_os = "linux"))]

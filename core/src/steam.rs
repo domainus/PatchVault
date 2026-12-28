@@ -404,10 +404,11 @@ pub fn inspect_game_receipts(
         let Ok(raw) = fs::read_to_string(entry.path()) else {
             continue;
         };
-        let Ok(mut receipt) = serde_json::from_str::<InstallReceipt>(&raw) else {
+        let Ok(receipt) = serde_json::from_str::<InstallReceipt>(&raw) else {
             continue;
         };
         // Older staged receipts tracked only the EXE. Verify actual game output too.
+        let mut verification_rules = receipt.install_rules.clone();
         if receipt.installer.is_some() {
             let fingerprints: &[(&str, &str)] = match (receipt.steam_appid, receipt.payload_sha256.as_deref()) {
                 (2901150, Some(crate::formats::YORU_105)) => &[
@@ -423,7 +424,7 @@ pub fn inspect_game_receipts(
                 _ => &[],
             };
             for &(file, hash) in fingerprints {
-                receipt.install_rules.installed_sha256.insert(file.into(), hash.into());
+                verification_rules.installed_sha256.insert(file.into(), hash.into());
             }
         }
         let mut modified_files = Vec::new();
@@ -457,7 +458,7 @@ pub fn inspect_game_receipts(
         statuses.push(InstalledPatchStatus {
             installer_verified: receipt.installer.is_some()
                 && matches!(
-                    crate::detection::fingerprint(game_dir, &receipt.install_rules),
+                    crate::detection::fingerprint(game_dir, &verification_rules),
                     Ok(Some(_))
                 ),
             receipt,

@@ -490,7 +490,50 @@ fn install_patch_staged(
     save(false, tracked_files, dll_overrides, launch_options_hint)
 }
 
-/// Cleanly uninstall a previously installed patch, removing added files and restoring backups.
+// Only discard PatchVault's own staged copies. Retain the source and update receipt.
+pub fn delete_verified_installer(game: &SteamGame, id: &str) -> Result<bool> {
+    let root = Path::new(&game.install_path).canonicalize()?;
+    let statuses = crate::steam::inspect_game_receipts(&root, game.buildid.as_deref());
+    let Some(item) = statuses.into_iter().find(|i| i.receipt.patch_id == id) else {
+        return Ok(false);
+    };
+    let mut receipt = item.receipt;
+    if !item.installer_verified || receipt.detected || receipt.steam_appid != game.appid
+        || receipt.files.is_empty() || item.state != crate::models::PatchIntegrityState::Healthy
+    {
+        return Ok(false);
+    }
+    let Some(exe) = receipt.installer.as_deref() else { return Ok(false) };
+    let folder = root.join("_patchvault_installers").join(sanitize_id(id));
+    let standalone = exe == crate::formats::root_installer_name(id);
+    let receipt_path = receipts_dir(&root).join(format!("{}.json", sanitize_id(id)));
+    if id.is_empty() || receipt_path.canonicalize()? != receipt_path
+        || !receipt.files.iter().any(|f| f.relative_path == exe)
+    {
+        return Ok(false);
+    }
+    let mut paths = Vec::new();
+    for file in &receipt.files {
+        let path = safe_join(&root, Path::new(&file.relative_path))?;
+        if file.overwritten || file.deleted || path.canonicalize()? != path
+            || (standalone && file.relative_path != exe)
+            || (!standalone && !path.starts_with(&folder))
+            || Some(sha256_file(&path)?) != file.installed_sha256
+        {
+            return Ok(false);
+        }
+        paths.push(path);
+    }
+    for path in paths {
+        fs::remove_file(&path)?;
+        prune_empty_parents(path.parent(), &root);
+    }
+    receipt.files.clear();
+    crate::config::write_atomic(&receipt_path, &serde_json::to_vec_pretty(&receipt)?, false)?;
+    Ok(true)
+}
+
+/// Remove added files and restore backups.
 pub fn uninstall_patch(game: &SteamGame, patch_id: &str) -> Result<InstallReceipt> {
     let game_dir = PathBuf::from(&game.install_path);
     let rpath = receipts_dir(&game_dir).join(format!("{}.json", sanitize_id(patch_id)));
@@ -562,6 +605,17 @@ fn acquire_payload(
                 .or_else(|| filename_from_url(url))
                 .unwrap_or_else(|| "patch.zip".into());
             let dest = stage_root.join(sanitize_filename(&fname));
+            if requires_account.is_none() && matches!(
+                patch.sha256.as_deref(),
+                Some(crate::formats::DEMONS_103 | crate::formats::YORU_105)
+            ) {
+                if let Some(file) = patch.sha256.as_deref()
+                    .and_then(|hash| crate::downloads::verified_copy(&fname, hash))
+                {
+                    fs::copy(file, &dest)?;
+                    return Ok(AcquiredPayload { path: dest, ..Default::default() });
+                }
+            }
             let headers = download_with_auth(storage, url, requires_account.as_ref(), &dest)?;
             Ok(AcquiredPayload {
                 path: dest,
@@ -758,6 +812,9 @@ fn download_with_auth(
     )?;
 
     let mut resp = req.send()?;
+    if url.starts_with("https://kaguraserver.com/KaguraGames/EN/patch/") && resp.url().as_str() != url {
+        return Err(PatchVaultError::InvalidInput("Kagura redirected the installer. Review the publisher page.".into()));
+    }
     if browser_check(resp.headers()) {
         return Err(PatchVaultError::InvalidInput("The publisher requires a browser check. Open the publisher site, download the patch, then use Import.".into()));
     }
@@ -815,6 +872,19 @@ pub fn check_patch_update(
         updated_patch: None,
     };
 
+    if receipt.source_kind == crate::models::PatchSourceKind::KaguraGames {
+        if let Some(PatchDownload::DirectUrl { url, .. }) = &receipt.download {
+            let title = crate::discovery::cached(storage, game).and_then(|d| d.kagura_title);
+            if let Some(mut latest) = crate::kagura::newer(game.appid, title.as_deref().unwrap_or(&game.name), url) {
+                latest.id = receipt.patch_id.clone();
+                info.update_available = true;
+                info.latest_version = latest.version.clone();
+                info.reason = "A newer English installer is available from Kagura".into();
+                info.updated_patch = Some(latest);
+                return info;
+            }
+        }
+    }
     if receipt.patch_id.starts_with("fakku-") {
         let Ok(latest) = crate::fakku::discover(game) else {
             info.reason = "Could not check the FAKKU release".into();

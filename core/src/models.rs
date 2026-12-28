@@ -315,6 +315,8 @@ pub struct PatchVaultConfig {
     pub github_repos: Vec<GithubRepoSource>,
     #[serde(default = "default_true")]
     pub vndb_lookup_enabled: bool,
+    #[serde(default)]
+    pub delete_verified_installers: bool,
     /// Optional explicit mapping from JAST gameId -> Steam AppID.
     #[serde(default)]
     pub jast_appid_map: BTreeMap<String, u32>,
@@ -328,6 +330,7 @@ impl Default for PatchVaultConfig {
             github_users: Vec::new(),
             github_repos: Vec::new(),
             vndb_lookup_enabled: true,
+            delete_verified_installers: false,
             jast_appid_map: BTreeMap::new(),
         }
     }

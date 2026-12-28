@@ -243,7 +243,7 @@ function buildMenuEntry(
     }
 
     if (!children.length) {
-      const ready = installed.some((i) => i.receipt.installer && !i.installer_verified);
+      const ready = installed.some((i) => i.receipt.installer && i.receipt.files.length > 0 && !i.installer_verified);
       return React.createElement(
         kit.MenuItem,
         {
@@ -267,7 +267,7 @@ function buildMenuEntry(
     const hasUpdate = installed.some((i) => i.update_available);
     const groupLabel = hasUpdate
       ? "Patches (Update Ready)"
-      : installed.some((i) => i.receipt.installer && !i.installer_verified)
+      : installed.some((i) => i.receipt.installer && i.receipt.files.length > 0 && !i.installer_verified)
       ? "Patches (Installer ready)"
       : installed.length > 0
       ? "Patches (Installed)"

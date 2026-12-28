@@ -33,6 +33,7 @@ export const NativeSettingsPanel: React.FC<{
     PanelSectionRow,
     Field,
     ButtonItem,
+    ToggleField,
     TextField,
     DropdownItem,
     DialogButton,
@@ -160,7 +161,7 @@ export const NativeSettingsPanel: React.FC<{
                     g.installed_patches.length > 0
                       ? g.installed_patches[0].receipt.installer &&
                         !g.installed_patches[0].installer_verified
-                        ? "Installer ready"
+                        ? g.installed_patches[0].receipt.files.length ? "Installer ready" : "Installation unverified"
                         : `Patched (${g.installed_patches[0].receipt.version})`
                       : g.available_patches.length > 0
                       ? `${sourceKindLabel(g.available_patches[0].source_kind)} patch available`
@@ -225,6 +226,20 @@ export const NativeSettingsPanel: React.FC<{
               onClick={() => run("Installing " + dependencies.names + "…", dependencies.install)}>
               Install {dependencies.names}
             </ButtonItem>
+          </PanelSectionRow>
+        )}
+        {sources && view === "Library" && (
+          <PanelSectionRow>
+            <ToggleField
+              label="Delete installers after setup"
+              description="After a verified background install, remove PatchVault’s copies. Keep original downloads and update tracking."
+              checked={!!sources.delete_verified_installers}
+              disabled={!!busy}
+              onChange={(enabled: boolean) => run("Saving preference…", async () => {
+                const current = await controller.bridge.getSources();
+                setSources(await controller.bridge.updateSources({ ...current, delete_verified_installers: enabled }));
+              })}
+            />
           </PanelSectionRow>
         )}
         {(busy || lastError) && (
@@ -316,7 +331,7 @@ export const NativeSettingsPanel: React.FC<{
                 const desc = inst
                   ? `${inst.receipt.patch_name} (${inst.receipt.version} · ${
                       inst.receipt.installer && !inst.installer_verified
-                        ? "Installer ready"
+                        ? inst.receipt.files.length ? "Installer ready" : "Installation unverified"
                         : integrityBadgeText(inst.state)
                     })`
                   : avail

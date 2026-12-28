@@ -104,7 +104,8 @@ export const GamePatchModal: React.FC<{
 
   const [game, setGame] = useState<SteamGame | undefined>(() => controller.getCachedGame(appid));
   const [unbound, setUnbound] = useState<PatchEntry[]>([]);
-  const dependencies = useDependencies(controller);
+  const missing = useDependencies(controller);
+  const dependencies = missing?.names === "Firefox" ? null : missing;
   const [busy, setBusy] = useState<string | null>(null);
   const [license, setLicense] = useState<{session: string; text: string} | null>(null);
   useEffect(() => {
@@ -392,12 +393,15 @@ export const GamePatchModal: React.FC<{
                       const upd = liveUpdates[inst.receipt.patch_id];
                       const hasUpd = inst.update_available || Boolean(upd?.update_available);
                       const nextVer = upd?.latest_version || inst.latest_version;
-                      const ready = receipt.installer && !inst.installer_verified;
+                      const cleaned = !!receipt.installer && receipt.files.length === 0;
+                      const ready = receipt.installer && !cleaned && !inst.installer_verified;
                       const changed = inst.state !== "healthy";
                       const status = changed
                         ? integrityBadgeText(inst.state)
                         : hasUpd
                         ? "Update available"
+                        : cleaned && !inst.installer_verified
+                        ? "Installation unverified"
                         : ready
                         ? "Installer ready"
                         : inst.installer_verified
@@ -410,6 +414,7 @@ export const GamePatchModal: React.FC<{
                           "Version " + receipt.version,
                         receipt.installer ? null : receipt.files.length === 1 ? "1 file" : receipt.files.length + " files",
                       ].filter(Boolean);
+                      if (cleaned) details.push("Installer deleted");
                       return (
                         <section className="pv-row" key={receipt.patch_id}>
                           <div className="pv-status">
@@ -458,7 +463,11 @@ export const GamePatchModal: React.FC<{
                           {confirm === receipt.patch_id ? (
                             <>
                               <div role="alert" className="pv-note">
-                                {receipt.installer
+                                {cleaned
+                                  ? "Stop tracking this patch? The installed game files will stay in place."
+                                  : inst.installer_verified
+                                  ? "Delete the staged installer? Your original download, game files and update tracking will stay in place."
+                                  : receipt.installer
                                   ? "Remove the installer? Files it installed will stay in place."
                                   : "Remove this patch and restore the backed-up files?"}
                               </div>
@@ -468,22 +477,28 @@ export const GamePatchModal: React.FC<{
                                   disabled={!!busy}
                                   onClick={() =>
                                     run("Removing…", async () => {
+                                      if (inst.installer_verified && !cleaned) {
+                                        if (!await controller.bridge.deleteInstaller(appid, receipt.patch_id))
+                                          throw Error("The installer or patch changed. Refresh before deleting.");
+                                        controller.notify("Installer deleted", game.name);
+                                        return;
+                                      }
                                       await controller.bridge.uninstallPatch(appid, receipt.patch_id);
                                       controller.notify(
-                                        receipt.installer ? "Installer removed" : "Patch removed",
+                                        cleaned ? "Tracking stopped" : receipt.installer ? "Installer removed" : "Patch removed",
                                         game.name
                                       );
                                       await discover(true);
                                     })
                                   }
                                 >
-                                  {receipt.installer ? "Remove installer" : "Remove and restore"}
+                                  {cleaned ? "Stop tracking" : inst.installer_verified ? "Delete installer" : receipt.installer ? "Remove installer" : "Remove and restore"}
                                 </DialogButton>
                               </Focusable>
                             </>
                           ) : (
                             <Focusable className="pv-actions" flow-children="horizontal">
-                              {inst.receipt.installer && (
+                              {inst.receipt.installer && !cleaned && (
                                 <DialogButtonPrimary
                                   disabled={busy !== null || inst.state === "files_modified"}
                                   onClick={() =>
@@ -495,7 +510,7 @@ export const GamePatchModal: React.FC<{
                                   {inst.installer_verified ? "Run again" : "Run installer"}
                                 </DialogButtonPrimary>
                               )}
-                              {inst.receipt.installer && (
+                              {inst.receipt.installer && !cleaned && (
                                 <DialogButton disabled={!!busy || inst.state === "files_modified"}
                                   onClick={() => run("Opening wizard…", async () => {
                                     await controller.bridge.launchInstaller(appid, receipt.patch_id, true);
@@ -503,7 +518,7 @@ export const GamePatchModal: React.FC<{
                                   Open wizard
                                 </DialogButton>
                               )}
-                              {(hasUpd || (!inst.receipt.detected && inst.state !== "healthy")) && (
+                              {(hasUpd || (cleaned && !inst.installer_verified) || (!inst.receipt.detected && inst.state !== "healthy")) && (
                                 <DialogButtonPrimary
                                   disabled={busy !== null}
                                   onClick={() =>
@@ -552,7 +567,7 @@ export const GamePatchModal: React.FC<{
                                   disabled={!!busy}
                                   onClick={() => setConfirm(receipt.patch_id)}
                                 >
-                                  {receipt.installer ? "Remove installer…" : "Uninstall…"}
+                                  {cleaned ? "Stop tracking…" : inst.installer_verified ? "Delete installer…" : receipt.installer ? "Remove installer…" : "Uninstall…"}
                                 </DialogButton>
                               )}
                             </Focusable>
@@ -636,10 +651,12 @@ export const GamePatchModal: React.FC<{
                       </PatchRow>
                     ) : (
                       <PatchRow label="Kagura Games · English patch"
-                        description="Firefox may require a mouse or keyboard for first-time setup and verification. To use an existing installer, choose Import."
+                        description={controller.bridge.missingDependencies
+                          ? "Check Kagura for the matching English installer. Firefox opens only if a publisher check is needed."
+                          : "Check Kagura for the matching English installer. If unavailable, use the publisher link and Import."}
                         childrenLayout="below">
                         <DialogButtonPrimary disabled={!!busy} onClick={() =>
-                          run("Verifying and downloading the patch…", async () => {
+                          run("Checking Kagura and downloading the patch…", async () => {
                             const receipt = await controller.bridge.installKagura!(appid);
                             if (receipt.installer) {
                               setBusy("Installing the patch…");
@@ -653,6 +670,29 @@ export const GamePatchModal: React.FC<{
                         }>Download and run installer</DialogButtonPrimary>
                       </PatchRow>
                     ))}
+                    {!installed.length && !conflict && !searching && !dependencies &&
+                      discovery?.kagura_downloads?.map((file) => (
+                        <PatchRow key={file.path} label={file.name}
+                          description={`Downloads · ${formatBytes(file.size)} · Matched by filename only. Run only if you trust the source.`}
+                          childrenLayout="below">
+                          <DialogButton disabled={!!busy} onClick={() =>
+                            run("Installing from Downloads…", async () => {
+                              const current = await controller.bridge.discoverPatches(appid);
+                              if (!current.kagura_downloads?.some((f) =>
+                                f.path === file.path && f.changed === file.changed && f.size === file.size))
+                                throw Error("The game or installer changed. Refresh before installing.");
+                              const r = await controller.bridge.installLocal(appid, file.path);
+                              if (r.installer) {
+                                try {
+                                  await controller.bridge.launchInstaller(appid, r.patch_id);
+                                } finally {
+                                  await reload();
+                                }
+                              }
+                            })
+                          }>Run local installer</DialogButton>
+                        </PatchRow>
+                      ))}
                     {portals.map(({ publisher, url }) => (
                       <PatchRow
                         key={url}

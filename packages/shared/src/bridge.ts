@@ -35,6 +35,7 @@ export interface PatchVaultBridge {
   installUrl(appid: number, url: string): Promise<InstallReceipt>;
   installLocal(appid: number, path: string, name?: string): Promise<InstallReceipt>;
   launchInstaller(appid: number, patchId: string, manual?: boolean): Promise<boolean>;
+  deleteInstaller(appid: number, patchId: string): Promise<boolean>;
   uninstallPatch(appid: number, patchId: string): Promise<InstallReceipt>;
   checkUpdates(appid?: number, refresh?: boolean): Promise<PatchUpdateInfo[]>;
   updatePatch(appid: number, patchId: string): Promise<InstallReceipt>;

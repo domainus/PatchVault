@@ -203,6 +203,7 @@ export interface PatchVaultConfig {
   github_users: GithubUserSource[];
   github_repos: GithubRepoSource[];
   vndb_lookup_enabled: boolean;
+  delete_verified_installers?: boolean;
   jast_appid_map: Record<string, number>;
 }
 
@@ -262,6 +263,7 @@ export interface BrowserDownload {
 }
 
 export interface Discovery {
+  kagura_downloads?: BrowserDownload[];
   portals?: { publisher: string; url: string }[];
   local_conflict?: boolean;
   detected?: boolean;

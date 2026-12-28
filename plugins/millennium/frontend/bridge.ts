@@ -34,10 +34,16 @@ export const millenniumBridge: PatchVaultBridge = {
   refreshCatalog: () => invokeCore<CachedCatalog>("refresh_catalog"),
   installPatch: (appid, patchId) =>
     invokeCore<InstallReceipt>("install_patch", { appid, patch_id: patchId }),
+  installKagura: async (appid) => {
+    const receipt = await invokeCore<InstallReceipt | null>("install_verified_kagura", { appid });
+    if (!receipt) throw Error("No exact English installer found. Open the Kagura page and import the download.");
+    return receipt;
+  },
   installUrl: (appid, url) => invokeCore<InstallReceipt>("install_url", { appid, url }),
   installLocal: (appid, path, name) =>
     invokeCore<InstallReceipt>("install_local", { appid, path, name }),
   launchInstaller: (appid, patchId, manual = false) => invokeCore<boolean>("launch_installer", { appid, patch_id: patchId, manual }),
+  deleteInstaller: (appid, patchId) => invokeCore<boolean>("delete_installer", { appid, patch_id: patchId }),
   uninstallPatch: (appid, patchId) =>
     invokeCore<InstallReceipt>("uninstall_patch", { appid, patch_id: patchId }),
   checkUpdates: (appid, refresh = true) =>

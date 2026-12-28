@@ -7,6 +7,7 @@ mod formats;
 mod fakku;
 mod error;
 mod installer;
+mod kagura;
 mod models;
 mod publishers;
 mod steam;
@@ -346,7 +347,13 @@ fn dispatch_rpc(
             let refresh = params["refresh"].as_bool().unwrap_or(false);
             let mut report = discovery::discover(storage, game, refresh)?;
             let (detected, conflict) = detection::inspect(storage, game, &mut report);
-            let mut response = serde_json::to_value(report)?;
+            let mut response = serde_json::to_value(&report)?;
+            if !detected && !conflict && game.installed_patches.is_empty()
+                && report.portals.iter().any(|p| p.publisher == "Kagura Games")
+            {
+                let title = report.kagura_title.as_deref().unwrap_or(&game.name);
+                response["kagura_downloads"] = json!(downloads::kagura(appid, title).unwrap_or_default());
+            }
             response["detected"] = json!(detected);
             response["local_conflict"] = json!(conflict);
             Ok(response)
@@ -428,6 +435,27 @@ fn dispatch_rpc(
             Ok(serde_json::to_value(receipt)?)
         }
 
+        "install_verified_kagura" => {
+            let appid = req_u32(&params, "appid")?;
+            let (_, games) = resolve_games(storage, steam_override)?;
+            let game = games.iter().find(|g| g.appid == appid)
+                .ok_or_else(|| PatchVaultError::NotFound("Game unavailable".into()))?;
+            if !game.installed_patches.is_empty() {
+                return Err(PatchVaultError::InvalidInput("Review the existing patch first.".into()));
+            }
+            let mut report = discovery::discover(storage, game, false)?;
+            if !report.portals.iter().any(|p| p.publisher == "Kagura Games")
+                || detection::inspect(storage, game, &mut report) != (false, false)
+            {
+                return Err(PatchVaultError::InvalidInput("Review the publisher and existing files first.".into()));
+            }
+            let title = report.kagura_title.as_deref().unwrap_or(&game.name);
+            let Some(patch) = kagura::discover(appid, title, false) else {
+                return Ok(Value::Null);
+            };
+            Ok(serde_json::to_value(install_patch(storage, game, &patch)?)?)
+        }
+
         "install_url" => {
             let appid = req_u32(&params, "appid")?;
             let url = req_str(&params, "url")?;
@@ -451,8 +479,20 @@ fn dispatch_rpc(
             let (root, games) = resolve_games(storage, steam_override)?;
             let game = games.iter().find(|g| g.appid == appid)
                 .ok_or_else(|| PatchVaultError::NotFound("Game unavailable".into()))?;
-            formats::launch(game, &id, root.as_deref(), &games, &storage.data_dir, params["manual"].as_bool().unwrap_or(false))?;
+            let waited = formats::launch(game, &id, root.as_deref(), &games, &storage.data_dir, params["manual"].as_bool().unwrap_or(false))?;
+            if waited && storage.load_config()?.delete_verified_installers {
+                installer::delete_verified_installer(game, &id)?;
+            }
             Ok(json!(true))
+        }
+
+        "delete_installer" => {
+            let appid = req_u32(&params, "appid")?;
+            let id = req_str(&params, "patch_id")?;
+            let (_, games) = resolve_games(storage, steam_override)?;
+            let game = games.iter().find(|g| g.appid == appid)
+                .ok_or_else(|| PatchVaultError::NotFound("Game unavailable".into()))?;
+            Ok(json!(installer::delete_verified_installer(game, &id)?))
         }
 
         "uninstall_patch" => {

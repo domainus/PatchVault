@@ -15,7 +15,7 @@ pub struct Download {
     changed: u64,
 }
 
-pub fn recent(since: u64) -> Result<Vec<Download>> {
+fn directory() -> Result<std::path::PathBuf> {
     let home = env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
         .ok_or_else(|| PatchVaultError::InvalidInput("No user home folder".into()))?;
     let mut dir = std::path::PathBuf::from(&home).join("Downloads");
@@ -33,10 +33,37 @@ pub fn recent(since: u64) -> Result<Vec<Download>> {
             dir = value;
         }
     }
-    scan(&dir, since, SystemTime::now())
+    Ok(dir)
 }
 
-fn scan(dir: &Path, since: u64, now: SystemTime) -> Result<Vec<Download>> {
+pub fn verified_copy(filename: &str, digest: &str) -> Option<std::path::PathBuf> {
+    let dir = directory().ok()?;
+    if Path::new(filename).file_name()?.to_str()? != filename {
+        return None;
+    }
+    [filename.to_owned(), filename.replace(' ', "_")]
+        .into_iter()
+        .map(|name| dir.join(name))
+        .find(|file| {
+            file.symlink_metadata().is_ok_and(|m| m.is_file())
+                && crate::steam::sha256_file(file).is_ok_and(|hash| hash == digest)
+        })
+}
+
+pub fn recent(since: u64) -> Result<Vec<Download>> {
+    scan(&directory()?, since, SystemTime::now(), None)
+}
+
+pub fn kagura(appid: u32, title: &str) -> Result<Vec<Download>> {
+    scan(&directory()?, 0, SystemTime::now(), Some((appid, title)))
+}
+
+fn scan(
+    dir: &Path,
+    since: u64,
+    now: SystemTime,
+    game: Option<(u32, &str)>,
+) -> Result<Vec<Download>> {
     let now = now.duration_since(UNIX_EPOCH).unwrap_or_default();
     let start = Duration::from_millis(since).max(now.saturating_sub(Duration::from_secs(3600)));
     let mut files = vec![];
@@ -44,6 +71,10 @@ fn scan(dir: &Path, since: u64, now: SystemTime) -> Result<Vec<Download>> {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
+        if game.is_some_and(|(appid, title)| !crate::kagura::matches_download(appid, title, &name))
+        {
+            continue;
+        }
         if name.starts_with('.')
             || !(crate::formats::archive(&name) || name.to_ascii_lowercase().ends_with(".exe"))
         {
@@ -71,7 +102,9 @@ fn scan(dir: &Path, since: u64, now: SystemTime) -> Result<Vec<Download>> {
             .max()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .unwrap_or_default();
-        if changed < start || now.saturating_sub(changed) < Duration::from_secs(2) {
+        if (game.is_none() && changed < start)
+            || now.saturating_sub(changed) < Duration::from_secs(2)
+        {
             continue;
         }
         files.push(Download {
@@ -89,6 +122,23 @@ fn scan(dir: &Path, since: u64, now: SystemTime) -> Result<Vec<Download>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn old_kagura_downloads_must_match_and_be_complete() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        for name in [
+            "Moon EN Patch v1.01.exe",
+            "Moon EN Patch v1.02.exe",
+            "Moon EN Patch v1.02.exe.part",
+            "Moon 2 EN Patch.exe",
+        ] {
+            fs::write(dir.join(name), "test").unwrap();
+        }
+        let later = SystemTime::now() + Duration::from_secs(7200);
+        let files = scan(dir, 0, later, Some((42, "Moon"))).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].name, "Moon EN Patch v1.01.exe");
+    }
     #[test]
     fn only_recent_finished_archives() {
         let tmp = tempfile::tempdir().unwrap();
@@ -109,20 +159,21 @@ mod tests {
         std::os::unix::fs::symlink(dir.join("patch.ZIP"), dir.join("link.zip")).unwrap();
         let now = SystemTime::now();
         let later = now + Duration::from_secs(4);
-        let mut names: Vec<_> = scan(dir, 0, later)
+        let mut names: Vec<_> = scan(dir, 0, later, None)
             .unwrap()
             .into_iter()
             .map(|f| f.name)
             .collect();
         names.sort();
         assert_eq!(names, ["patch.ZIP", "patch.exe"]);
-        assert!(scan(dir, 0, now + Duration::from_secs(3700))
+        assert!(scan(dir, 0, now + Duration::from_secs(3700), None)
             .unwrap()
             .is_empty());
         assert!(scan(
             dir,
             later.duration_since(UNIX_EPOCH).unwrap().as_millis() as u64,
-            later
+            later,
+            None
         )
         .unwrap()
         .is_empty());
