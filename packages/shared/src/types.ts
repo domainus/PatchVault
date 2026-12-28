@@ -263,6 +263,7 @@ export interface BrowserDownload {
 }
 
 export interface Discovery {
+  kagura_release?: { name: string; size: number; requires_dlc: boolean };
   kagura_downloads?: BrowserDownload[];
   portals?: { publisher: string; url: string }[];
   local_conflict?: boolean;

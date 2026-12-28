@@ -24,6 +24,7 @@ export interface PatchVaultBridge {
   missingDependencies?(): Promise<string[]>;
   installDependencies?(): Promise<void>;
   setupLicense?(appid: number, session: string, answer: string): Promise<{session: string; text: string} | null>;
+  verifyKagura?(appid: number): Promise<InstallReceipt>;
   installKagura?(appid: number): Promise<InstallReceipt>;
   openPublisher?(url: string): Promise<boolean>;
   recentDownloads(since: number): Promise<BrowserDownload[]>;

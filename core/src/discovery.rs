@@ -296,6 +296,10 @@ pub fn discover(storage: &Storage, game: &SteamGame, refresh: bool) -> Result<Di
                 crate::store::Listing::default()
             }
         };
+        // The embedded index uses Steam AppIDs, even when the store is offline.
+        let listing = if listing.publishers.is_empty() && crate::kagura::indexed(game.appid).is_some() {
+            crate::store::Listing { name: game.name.clone(), publishers: vec!["Kagura Games".into()] }
+        } else { listing };
         report.portals = listing.portals();
         if report.portals.iter().any(|p| p.publisher == "Kagura Games") && !listing.name.is_empty() {
             report.kagura_title = Some(listing.name.clone());

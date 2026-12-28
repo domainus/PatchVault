@@ -113,6 +113,13 @@ fn install_patch_staged(
 ) -> Result<InstallReceipt> {
     let acquired = acquire_payload(storage, patch, stage_root)?;
     let payload_path = acquired.path;
+    if patch.source_kind == crate::models::PatchSourceKind::KaguraGames {
+        if let Some(size) = patch.size_bytes {
+            if fs::metadata(&payload_path)?.len() != size {
+                return Err(PatchVaultError::InvalidInput("Kagura installer size changed. Review the release before installation.".into()));
+            }
+        }
+    }
 
     // Compute payload SHA-256 (used both for manifest verification and future update detection).
     let payload_sha256 = if payload_path.is_file() {
@@ -605,10 +612,8 @@ fn acquire_payload(
                 .or_else(|| filename_from_url(url))
                 .unwrap_or_else(|| "patch.zip".into());
             let dest = stage_root.join(sanitize_filename(&fname));
-            if requires_account.is_none() && matches!(
-                patch.sha256.as_deref(),
-                Some(crate::formats::DEMONS_103 | crate::formats::YORU_105)
-            ) {
+            if requires_account.is_none() && patch.source_kind == crate::models::PatchSourceKind::KaguraGames
+                && url.starts_with("https://kaguraserver.com/KaguraGames/EN/patch/") {
                 if let Some(file) = patch.sha256.as_deref()
                     .and_then(|hash| crate::downloads::verified_copy(&fname, hash))
                 {

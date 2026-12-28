@@ -19,6 +19,8 @@ fn folder(appid: u32, title: &str) -> Option<String> {
         _ => {}
     }
     // Never drop a subtitle, edition or non-Latin words to force a match.
+    // Steam keeps punctuation that Kagura removes from Windows filenames.
+    let title = title.replace([':', '?', '!'], "");
     let title = title.trim();
     if title.is_empty()
         || title.len() > 180
@@ -33,6 +35,17 @@ fn folder(appid: u32, title: &str) -> Option<String> {
 }
 
 pub fn matches_download(appid: u32, title: &str, filename: &str) -> bool {
+    if let Some((path, _)) = indexed(appid) {
+        if let Some((_, exe)) = path.split_once('/') {
+            if exe.ends_with(".exe")
+                && exe
+                    .replace(' ', "_")
+                    .eq_ignore_ascii_case(&filename.replace(' ', "_"))
+            {
+                return true;
+            }
+        }
+    }
     let Some(name) = folder(appid, title) else {
         return false;
     };
@@ -55,38 +68,77 @@ pub fn matches_download(appid: u32, title: &str, filename: &str) -> bool {
             .all(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
 
-fn prefix(name: &str) -> String {
-    let mut url = url::Url::parse(BASE).unwrap();
+// Steam AppID, byte length and exact publisher path. No executable data is bundled.
+const CATALOG: &str = include_str!("kagura.tsv");
+
+pub fn indexed(appid: u32) -> Option<(&'static str, u64)> {
+    let key = appid.to_string();
+    let (_, row) = CATALOG
+        .lines()
+        .filter_map(|s| s.split_once('\t'))
+        .find(|(id, _)| *id == key)?;
+    let (size, path) = row.split_once('\t')?;
+    Some((path, size.parse().ok()?))
+}
+
+fn mirror(path: &str) -> Option<String> {
+    let (folder, file) = path.split_once('/')?;
+    if file.contains('/') || !matches!(file.rsplit_once('.')?.1, "exe" | "zip") {
+        return None;
+    }
+    let mut url = url::Url::parse(BASE).ok()?;
     url.path_segments_mut()
-        .unwrap()
+        .ok()?
         .pop_if_empty()
-        .push(name)
-        .push(&format!("{name} EN Patch v"));
-    url.into()
+        .push(folder)
+        .push(file);
+    Some(url.into())
 }
 
-fn version_of(link: &str, prefix: &str) -> Option<(u16, u16)> {
-    let v = link.strip_prefix(prefix)?.strip_suffix(".exe")?;
-    let (major, minor) = v.split_once('.')?;
-    let version = (major.parse().ok()?, minor.parse().ok()?);
-    (format!("{}.{:02}", version.0, version.1) == v).then_some(version)
+fn numbers(v: &str) -> Option<Vec<u32>> {
+    if v.is_empty() || v.len() > 25 {
+        return None;
+    }
+    v.split('.')
+        .map(|part| {
+            if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            part.parse().ok()
+        })
+        .collect()
 }
 
-pub fn newer(appid: u32, title: &str, old: &str) -> Option<PatchEntry> {
-    let prefix = prefix(&folder(appid, title)?);
-    let previous = version_of(old, &prefix)?;
-    let latest = discover(appid, title, true)?;
-    let version = version_of(latest.homepage.as_deref()?, &prefix)?;
-    (version > previous).then_some(latest)
+// Keep the folder, language, filename, optional edition suffix and extension fixed.
+fn parts(link: &str) -> Option<(&str, &str, &str)> {
+    let pos = link
+        .rfind("Patch%20v")
+        .map(|p| p + 9)
+        .or_else(|| link.rfind("Patch-v").map(|p| p + 7))?;
+    let (prefix, rest) = link.split_at(pos);
+    let end = rest
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(rest.len());
+    let version = rest[..end].trim_end_matches('.');
+    numbers(version)?;
+    Some((prefix, version, &rest[version.len()..]))
 }
 
-fn listed_version(body: &str, prefix: &str) -> Option<(u16, u16)> {
+fn matching_version<'a>(link: &'a str, pattern: &str) -> Option<&'a str> {
+    let (prefix, _, suffix) = parts(pattern)?;
+    let v = link.strip_prefix(prefix)?.strip_suffix(suffix)?;
+    numbers(v)?;
+    Some(v)
+}
+
+fn listed_version(body: &str, pattern: &str) -> Option<String> {
     body.split(['"', '\''])
-        .filter_map(|link| version_of(link, prefix))
-        .max()
+        .filter_map(|link| matching_version(link, pattern))
+        .max_by_key(|v| numbers(v))
+        .map(str::to_owned)
 }
 
-fn product_version(client: &Client, title: &str, prefix: &str) -> Option<(u16, u16)> {
+fn product_version(client: &Client, title: &str, pattern: &str) -> Option<String> {
     let slug = title
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|s| !s.is_empty())
@@ -108,53 +160,70 @@ fn product_version(client: &Client, title: &str, prefix: &str) -> Option<(u16, u
     if body.len() > 2_000_000 {
         return None;
     }
-    listed_version(&body, prefix)
+    listed_version(&body, pattern)
 }
 
-fn entry(appid: u32, title: &str, prefix: &str, version: (u16, u16)) -> Option<PatchEntry> {
-    let v = format!("{}.{:02}", version.0, version.1);
-    let mut patch =
-        resolve_patch_url(&format!("{prefix}{v}.exe"), Some(appid), Some(title)).ok()?;
-    patch.version = v;
-    patch.sha256 = match (appid, version) {
-        (1933660, (1, 3)) => Some(formats::DEMONS_103.into()),
-        (2901150, (1, 5)) => Some(formats::YORU_105.into()),
+fn entry(appid: u32, title: &str, link: &str, size: u64) -> Option<PatchEntry> {
+    let mut patch = resolve_patch_url(link, Some(appid), Some(title)).ok()?;
+    patch.version = parts(link)?.1.into();
+    patch.size_bytes = Some(size);
+    patch.sha256 = match (appid, patch.version.as_str()) {
+        (1078350, "1.07.0") => {
+            Some("3883583c0251e066f1f677e45c622abfa184a9d8e4883ba019dac53b8d9b4e46".into())
+        }
+        (1227890, "3") => {
+            Some("4912d4c92d7fbcd3ee21173eba7298af36dbcef1c84d0d61c93629d419a880e8".into())
+        }
+        (1933660, "1.03") => Some(formats::DEMONS_103.into()),
+        (2901150, "1.05") => Some(formats::YORU_105.into()),
         _ => None,
     };
     Some(patch)
 }
 
-pub fn discover(appid: u32, title: &str, updating: bool) -> Option<PatchEntry> {
-    let prefix = prefix(&folder(appid, title)?);
-    if !updating {
-        // Preserve offline installs of releases with known hashes.
-        match appid {
-            1933660 => return entry(appid, title, &prefix, (1, 3)),
-            2901150 => return entry(appid, title, &prefix, (1, 5)),
-            _ => {}
-        }
-    }
-    let client = Client::builder()
+pub fn catalog_entry(appid: u32, title: &str) -> Option<PatchEntry> {
+    let (path, size) = indexed(appid)?;
+    entry(appid, title, &mirror(path)?, size)
+}
+
+fn client() -> Option<Client> {
+    Client::builder()
         .user_agent(HTTP_USER_AGENT)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(3))
         .build()
-        .ok()?;
+        .ok()
+}
+
+fn remote(appid: u32, title: &str, pattern: &str, minimum: Option<&str>) -> Option<PatchEntry> {
+    let client = client()?;
     let deadline = Instant::now() + Duration::from_secs(10);
-    let listed = product_version(&client, title, &prefix);
-    // Missing files on Kagura's mirror return a 503 HTML maintenance page.
-    // Limit requests to the common series when the product page is unavailable.
-    let candidates = listed
-        .into_iter()
-        .chain((0..=10).rev().filter(|_| listed.is_none()).map(|n| (1, n)));
-    for version in candidates {
+    let (prefix, _, suffix) = parts(pattern)?;
+    let candidates = match product_version(&client, title, pattern) {
+        Some(v) => vec![v],
+        None if minimum.is_none() => (0..=10).rev().map(|i| format!("1.{i:02}")).collect(),
+        None => {
+            // Check the next revision using the publisher's own number format.
+            let v = minimum?;
+            let last = v.rsplit('.').next()?;
+            let next = last.parse::<u32>().ok()?.checked_add(1)?;
+            vec![format!(
+                "{}{:0width$}",
+                &v[..v.len() - last.len()],
+                next,
+                width = last.len()
+            )]
+        }
+    };
+    for v in candidates {
         if Instant::now() >= deadline {
             break;
         }
-        let res = client
-            .head(format!("{prefix}{}.{:02}.exe", version.0, version.1))
-            .send()
-            .ok()?;
+        if minimum.is_some_and(|old| numbers(&v) <= numbers(old)) {
+            continue;
+        }
+        let link = format!("{prefix}{v}{suffix}");
+        let res = client.head(&link).send().ok()?;
         if matches!(res.status().as_u16(), 404 | 503) {
             continue;
         }
@@ -165,49 +234,105 @@ pub fn discover(appid: u32, title: &str, updating: bool) -> Option<PatchEntry> {
             .ok()?
             .split(';')
             .next()?;
-        if res.status() != 200
-            || !matches!(
+        let valid = if link.ends_with(".zip") {
+            matches!(
+                mime,
+                "application/zip" | "application/octet-stream" | "application/x-zip-compressed"
+            )
+        } else {
+            matches!(
                 mime,
                 "application/x-msdownload"
                     | "application/octet-stream"
                     | "application/vnd.microsoft.portable-executable"
                     | "application/x-msdos-program"
             )
-            || res
-                .headers()
-                .get("content-length")?
-                .to_str()
-                .ok()?
-                .parse::<u64>()
-                .ok()?
-                < 1024
-        {
+        };
+        let size = res
+            .headers()
+            .get("content-length")?
+            .to_str()
+            .ok()?
+            .parse::<u64>()
+            .ok()?;
+        if res.status() != 200 || !valid || size < 1024 {
             return None;
         }
-        return entry(appid, title, &prefix, version);
+        return entry(appid, title, &link, size);
     }
     None
 }
 
+pub fn discover(appid: u32, title: &str) -> Option<PatchEntry> {
+    if let Some(patch) = catalog_entry(appid, title) {
+        return Some(patch);
+    }
+    let name = folder(appid, title)?;
+    let pattern = mirror(&format!("{name}/{name} EN Patch v1.00.exe"))?;
+    remote(appid, title, &pattern, None)
+}
+
+pub fn newer(appid: u32, title: &str, old: &str) -> Option<PatchEntry> {
+    if !old.starts_with(BASE) {
+        return None;
+    }
+    if let Some(patch) = catalog_entry(appid, title) {
+        let previous = matching_version(old, patch.homepage.as_deref()?)?;
+        if numbers(&patch.version) > numbers(previous) {
+            return Some(patch);
+        }
+    } else {
+        let name = folder(appid, title)?;
+        matching_version(old, &mirror(&format!("{name}/{name} EN Patch v1.00.exe"))?)?;
+    }
+    remote(appid, title, old, Some(parts(old)?.1))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn exact_english_release_only() {
-        let p = prefix("Blue Moon");
-        assert_eq!(p, format!("{BASE}Blue%20Moon/Blue%20Moon%20EN%20Patch%20v"));
+        let p = format!("{BASE}Blue%20Moon/Blue%20Moon%20EN%20Patch%20v");
+        let pattern = format!("{p}1.00.exe");
+        assert_eq!(
+            folder(4233940, "Hustle Battle: Card Gamers").unwrap(),
+            "Hustle Battle Card Gamers"
+        );
         let html = format!(r#"<a href="{p}1.09.exe"><a href='{p}1.12.exe'>"#);
-        assert_eq!(listed_version(&html, &p), Some((1, 12)));
+        assert_eq!(listed_version(&html, &pattern).as_deref(), Some("1.12"));
         for other in [
             html.replace("/EN/", "/CN/"),
             html.replace("Moon/", "Moon2/"),
             html.replace(".exe", ".exe.zip"),
             html.replace(".com/", ".com.example/"),
         ] {
-            assert_eq!(listed_version(&other, &p), None);
+            assert_eq!(listed_version(&other, &pattern), None);
         }
         assert!(folder(42, "../Moon").is_none());
         assert_eq!(folder(42, "Moon 2 Deluxe").unwrap(), "Moon 2 Deluxe");
+    }
+    #[test]
+    fn catalog_round_trip() {
+        let mut ids = std::collections::HashSet::new();
+        let mut paths = std::collections::HashSet::new();
+        for row in CATALOG.lines() {
+            let id = row.split_once('\t').unwrap().0.parse::<u32>().unwrap();
+            let (path, size) = indexed(id).unwrap();
+            assert!(ids.insert(id) && paths.insert(path));
+            assert!(size > 1024 && path.split('/').count() == 2 && !path.contains(".."));
+            assert!(path.contains(" EN Patch v") || path.contains("-EN-Patch-v"));
+            let patch = catalog_entry(id, "localized").unwrap();
+            assert_eq!(patch.steam_appid, Some(id));
+            assert_eq!(patch.size_bytes, Some(size));
+            let url = patch.homepage.unwrap();
+            assert!(url.starts_with(BASE));
+            assert_eq!(matching_version(&url, &url), Some(patch.version.as_str()));
+        }
+        assert!(ids.len() >= 222);
+        assert!(indexed(712840).is_none());
+        for (id, v) in [(1078350, "1.07.0"), (1227890, "3"), (2495450, "1.08")] {
+            assert_eq!(discover(id, "localized").unwrap().version, v);
+        }
     }
     #[test]
     fn local_files_match_exact_edition_and_language() {
@@ -223,16 +348,37 @@ mod tests {
         }
     }
     #[test]
+    fn updates_keep_the_edition_and_language() {
+        let base = mirror("Game/Game EN Patch v1.09.1 with Cosplay DLC.exe").unwrap();
+        assert_eq!(
+            matching_version(&base.replace("1.09.1", "1.10.0"), &base),
+            Some("1.10.0")
+        );
+        assert!(matching_version(&base.replace("%20with%20Cosplay%20DLC", ""), &base).is_none());
+        let old = mirror("Summer Memories/Summer-Memories-EN-Patch-v2.exe").unwrap();
+        assert_eq!(newer(1227890, "localized", &old).unwrap().version, "3");
+        assert!(newer(1227890, "localized", &old.replace("EN-", "CN-")).is_none());
+    }
+    #[test]
     fn pinned_releases_work_offline() {
-        for id in [1933660, 2901150] {
-            assert!(discover(id, "localized", false).unwrap().sha256.is_some());
+        for id in [1933660, 2901150, 1078350, 1227890] {
+            assert!(discover(id, "localized").unwrap().sha256.is_some());
         }
     }
     #[test]
     #[ignore = "live publisher check, metadata only"]
     fn live_mirror() {
-        let p = discover(2495450, "Winter Memories", false).unwrap();
-        println!("{} {}", p.patch_name, p.version);
+        let p = discover(2495450, "Winter Memories").unwrap();
+        let r = client().unwrap().head(p.homepage.unwrap()).send().unwrap();
+        assert_eq!(r.status(), 200);
+        assert_eq!(
+            r.headers()["content-length"]
+                .to_str()
+                .unwrap()
+                .parse::<u64>()
+                .unwrap(),
+            p.size_bytes.unwrap()
+        );
         assert!(p.patch_name.starts_with("Winter Memories EN Patch v"));
     }
 }

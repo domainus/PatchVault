@@ -1,7 +1,7 @@
 [plugin]
 id = "com.patchvault.millennium"
 name = "PatchVault"
-version = "0.1.5"
+version = "0.1.6"
 author = "PatchVault"
 description = "Install, manage, and roll back 18+ and custom GitHub game patches for owned Steam titles."
 

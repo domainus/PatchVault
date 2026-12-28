@@ -352,6 +352,12 @@ fn dispatch_rpc(
                 && report.portals.iter().any(|p| p.publisher == "Kagura Games")
             {
                 let title = report.kagura_title.as_deref().unwrap_or(&game.name);
+                if let Some(patch) = kagura::catalog_entry(appid, title) {
+                    response["kagura_release"] = json!({
+                        "name": patch.patch_name, "size": patch.size_bytes,
+                        "requires_dlc": appid == 1269810,
+                    });
+                }
                 response["kagura_downloads"] = json!(downloads::kagura(appid, title).unwrap_or_default());
             }
             response["detected"] = json!(detected);
@@ -450,7 +456,7 @@ fn dispatch_rpc(
                 return Err(PatchVaultError::InvalidInput("Review the publisher and existing files first.".into()));
             }
             let title = report.kagura_title.as_deref().unwrap_or(&game.name);
-            let Some(patch) = kagura::discover(appid, title, false) else {
+            let Some(patch) = kagura::discover(appid, title) else {
                 return Ok(Value::Null);
             };
             Ok(serde_json::to_value(install_patch(storage, game, &patch)?)?)

@@ -241,6 +241,20 @@ export const GamePatchModal: React.FC<{
     }
   };
 
+  const installKagura = (browser = false) =>
+    run(browser ? "Waiting for publisher verification…" : "Checking Kagura and downloading the patch…", async () => {
+      const bridge = controller.bridge;
+      const receipt = browser ? await bridge.verifyKagura!(appid) : await bridge.installKagura!(appid);
+      if (receipt.installer) {
+        setBusy("Installing the patch…");
+        try {
+          await bridge.launchInstaller(appid, receipt.patch_id);
+        } finally {
+          await reload();
+        }
+      }
+    });
+
   const importLocal = (path: string, selected?: BrowserDownload) =>
     run("Importing patch…", async () => {
       if (selected) {
@@ -308,6 +322,7 @@ export const GamePatchModal: React.FC<{
   const conflict = discovery?.local_conflict;
   const catalog = game?.available_patches ?? [];
   const portals = discovery?.portals ?? [];
+  const kagura = discovery?.kagura_release;
   const available =
     conflict || searching
       ? []
@@ -651,26 +666,29 @@ export const GamePatchModal: React.FC<{
                       </PatchRow>
                     ) : (
                       <PatchRow label="Kagura Games · English patch"
-                        description={controller.bridge.missingDependencies
-                          ? "Check Kagura for the matching English installer. Firefox opens only if a publisher check is needed."
+                        description={kagura
+                          ? `${kagura.name} · ${formatBytes(kagura.size)}${kagura.requires_dlc ? " · Only use with the expansion installed." : ""}`
+                          : controller.bridge.missingDependencies
+                          ? "Try a direct download first. Firefox opens only when you choose verification."
                           : "Check Kagura for the matching English installer. If unavailable, use the publisher link and Import."}
                         childrenLayout="below">
-                        <DialogButtonPrimary disabled={!!busy} onClick={() =>
-                          run("Checking Kagura and downloading the patch…", async () => {
-                            const receipt = await controller.bridge.installKagura!(appid);
-                            if (receipt.installer) {
-                              setBusy("Installing the patch…");
-                              try {
-                                await controller.bridge.launchInstaller(appid, receipt.patch_id);
-                              } finally {
-                                await reload();
-                              }
-                            }
-                          })
-                        }>Download and run installer</DialogButtonPrimary>
+                        {kagura?.requires_dlc && confirm !== "kubel-dlc" ? (
+                          <DialogButton disabled={!!busy} onClick={() => setConfirm("kubel-dlc")}>
+                            I have the expansion installed
+                          </DialogButton>
+                        ) : (
+                          <DialogButtonPrimary disabled={!!busy} onClick={() => installKagura()}>
+                            Download and run installer
+                          </DialogButtonPrimary>
+                        )}
+                        {!kagura && controller.bridge.verifyKagura && (
+                          <DialogButton disabled={!!busy} onClick={() => installKagura(true)}>
+                            Verify in Firefox and install
+                          </DialogButton>
+                        )}
                       </PatchRow>
                     ))}
-                    {!installed.length && !conflict && !searching && !dependencies &&
+                    {!installed.length && !conflict && !searching && !dependencies && !kagura?.requires_dlc &&
                       discovery?.kagura_downloads?.map((file) => (
                         <PatchRow key={file.path} label={file.name}
                           description={`Downloads · ${formatBytes(file.size)} · Matched by filename only. Run only if you trust the source.`}

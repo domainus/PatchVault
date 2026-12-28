@@ -192,7 +192,7 @@ class Plugin:
                 proc.kill()
                 await proc.wait()
 
-    async def install_kagura(self, appid: int) -> Dict[str, Any]:
+    async def install_kagura(self, appid: int, use_browser: bool = False) -> Dict[str, Any]:
         """Only the publisher's exact product and English installer qualify."""
         library = await self.scan_library()
         game = next((g for g in library["games"] if g["appid"] == appid), None)
@@ -203,9 +203,11 @@ class Plugin:
             p["publisher"] == "Kagura Games" for p in report.get("portals", [])
         ):
             raise RuntimeError("Could not verify the game and publisher.")
-        verified = await self._rpc("install_verified_kagura", {"appid": appid})
-        if verified:
-            return verified
+        if not use_browser:
+            receipt = await self._rpc("install_verified_kagura", {"appid": appid})
+            if not receipt:
+                raise RuntimeError("No direct English download found. Use a local installer or choose Verify in Firefox.")
+            return receipt
         import re
         title = report.get("kagura_title") or game["name"]
         slug = "-".join(re.findall("[a-z0-9]+", title.lower()))

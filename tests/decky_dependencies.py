@@ -39,6 +39,10 @@ class Dependencies(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await plugin.install_kagura(1933660))["installer"], "patch.exe")
         plugin._rpc.assert_awaited_once_with("install_verified_kagura", {"appid": 1933660})
         plugin._open_window.assert_not_awaited()
+        plugin._rpc.return_value = None
+        with self.assertRaisesRegex(RuntimeError, "No direct English download"):
+            await plugin.install_kagura(1933660)
+        plugin._open_window.assert_not_awaited()
 
     @patch.object(shutil, "which", return_value=None)
     async def test_only_missing_apps(self, _):
