@@ -294,6 +294,9 @@ class Plugin:
         decky.logger.info("PatchVault Decky backend unloaded")
 
     # ---- RPC Methods exposed to frontend via @decky/api callable() ----
+    async def plugin_releases(self) -> Dict[str, Any]:
+        return await self._rpc("plugin_releases")
+
     async def get_status(self) -> Dict[str, Any]:
         return await self._rpc("status")
 

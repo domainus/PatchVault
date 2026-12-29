@@ -292,6 +292,7 @@ fn dispatch_rpc(
     params: Value,
 ) -> Result<Value> {
     match method {
+        "plugin_releases" => github::plugin_releases(storage),
         "status" => {
             let (root, games) = resolve_games(storage, steam_override)?;
             let catalog = storage.load_catalog_cache()?;

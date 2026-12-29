@@ -255,3 +255,104 @@ mod tests {
         assert!(rows[1]["digest"].is_null());
     }
 }
+const PLUGIN_REPO: &str = "domainus/PatchVault";
+
+fn version_numbers(version: &str) -> Option<[u32; 3]> {
+    let mut parts = version.split('.');
+    let mut result = [0; 3];
+    for n in &mut result {
+        let part = parts.next()?;
+        *n = part.parse().ok()?;
+        if n.to_string() != part {
+            return None;
+        }
+    }
+    parts.next().is_none().then_some(result)
+}
+
+fn decky_release(row: &Value) -> Option<([u32; 3], Value)> {
+    if row["draft"] == true || row["prerelease"] == true {
+        return None;
+    }
+    let version = row["tag_name"].as_str()?.strip_prefix('v')?;
+    let numbers = version_numbers(version)?;
+    let url = format!(
+        "https://github.com/{PLUGIN_REPO}/releases/download/v{version}/PatchVault-decky.zip"
+    );
+    let asset = row["assets"]
+        .as_array()?
+        .iter()
+        .find(|a| a["name"] == "PatchVault-decky.zip" && a["browser_download_url"] == url)?;
+    let digest = asset["digest"].as_str()?.strip_prefix("sha256:")?;
+    if digest.len() != 64 || !digest.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let current = env!("CARGO_PKG_VERSION");
+    let (base, dev) = current
+        .split_once('-')
+        .map_or((current, false), |(v, _)| (v, true));
+    let order = numbers.cmp(&version_numbers(base)?);
+    let action = if order.is_gt() || (order.is_eq() && dev) {
+        "Update"
+    } else if order.is_lt() {
+        "Downgrade"
+    } else {
+        "Reinstall"
+    };
+    Some((
+        numbers,
+        json!({
+            "version": version, "url":url, "sha256":digest, "action":action,
+            "notes":row["body"].as_str().unwrap_or_default().chars().take(3000).collect::<String>()
+        }),
+    ))
+}
+
+pub fn plugin_releases(storage: &Storage) -> Result<Value> {
+    let client = crate::publishers::build_http_client()?;
+    let token = storage
+        .find_account(&crate::models::AccountProvider::Github)?
+        .and_then(|a| a.bearer_token);
+    let github = Github {
+        client: &client,
+        storage,
+        token: token.as_deref(),
+    };
+    let (rows, limited) =
+        match github.api(&format!("repos/{PLUGIN_REPO}/releases?per_page=20"), false) {
+            Err(PatchVaultError::GithubLimit) => {
+                (vec![public_release(&client, PLUGIN_REPO, None)?], true)
+            }
+            result => (
+                result?
+                    .and_then(|r| r.as_array().cloned())
+                    .unwrap_or_default(),
+                false,
+            ),
+        };
+    let mut releases: Vec<_> = rows.iter().filter_map(decky_release).collect();
+    releases.sort_by_key(|(v, _)| std::cmp::Reverse(*v));
+    if releases.is_empty() {
+        return Err(invalid("No verified PatchVault releases available."));
+    }
+    Ok(
+        json!({"current":env!("CARGO_PKG_VERSION"),"limited":limited,"releases":releases.into_iter().map(|(_,r)|r).collect::<Vec<_>>()}),
+    )
+}
+
+#[cfg(test)]
+mod updater_tests {
+    use super::*;
+    #[test]
+    fn only_official_stable_decky_assets() {
+        let mut entry = json!({"tag_name":"v0.1.10","assets":[{"name":"PatchVault-decky.zip","digest":format!("sha256:{}","a".repeat(64)),"browser_download_url":"https://github.com/domainus/PatchVault/releases/download/v0.1.10/PatchVault-decky.zip"}]});
+        assert!(decky_release(&entry).unwrap().0 > version_numbers("0.1.9").unwrap());
+        entry["prerelease"] = json!(true);
+        assert!(decky_release(&entry).is_none());
+        entry["prerelease"] = json!(false);
+        entry["assets"][0]["browser_download_url"] =
+            json!("https://example.com/PatchVault-decky.zip");
+        assert!(decky_release(&entry).is_none());
+        assert!(version_numbers("1.2.3-beta").is_none());
+    }
+}

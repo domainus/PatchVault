@@ -23,13 +23,13 @@ import {
   findInTree,
   findModuleByExport,
   showModal,
-  staticClasses,
 } from "@decky/ui";
 import { addEventListener, definePlugin, removeEventListener, toaster } from "@decky/api";
 import { FaShieldAlt } from "react-icons/fa";
 import { PatchVaultController } from "../../../packages/shared/src/controller";
 import { NativeSettingsPanel } from "../../../packages/shared/src/NativeSettingsView";
 import type { SteamNativeKit } from "../../../packages/shared/src/steamContextMenu";
+import { PluginTitle, PluginUpdater, startUpdates } from "./PluginUpdater";
 import { FirefoxWelcome } from "./FirefoxWelcome";
 import { deckyBridge } from "./bridge";
 
@@ -67,6 +67,7 @@ function notify(title: string, body: string) {
 export default definePlugin(() => {
   const controller = new PatchVaultController(deckyBridge, deckyKit, notify);
   controller.start();
+  const stopUpdates = startUpdates();
 
   let modal: ReturnType<typeof showModal> | undefined;
   let activeSession: string | undefined;
@@ -86,13 +87,14 @@ export default definePlugin(() => {
 
   return {
     name: "PatchVault",
-    titleView: <div className={staticClasses.Title}>PatchVault</div>,
-    content: <NativeSettingsPanel controller={controller} kit={deckyKit} compact={true} />,
+    titleView: <PluginTitle />,
+    content: <><PluginUpdater /><NativeSettingsPanel controller={controller} kit={deckyKit} compact={true} /></>,
     icon: <FaShieldAlt />,
     onDismount() {
       removeEventListener("firefox_welcome", browser);
       removeEventListener("firefox_closed", closeWelcome);
       modal?.Close();
+      stopUpdates();
       controller.stop();
     },
   };

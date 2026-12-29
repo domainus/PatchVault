@@ -6,6 +6,8 @@ Cross-platform **Decky Loader** (SteamOS / Steam Deck) and **Millennium v3** (De
 
 Download a package from [Releases](https://github.com/domainus/PatchVault/releases). For Steam Deck, enable developer mode in Decky Loader and install the Decky ZIP from a local file. For desktop Steam, install the Millennium v3 `.star` package through Millennium. Use the package for the UI you run. No game or publisher patch files are included.
 
+In Decky v0.1.12 and later, open **Quick Access → Decky → PatchVault → Plugin updates** to check for new releases, read release notes or select a previous version. PatchVault checks at startup and every six hours. Confirm the installation in Decky. Downgrading below v0.1.12 removes this feature.
+
 On SteamOS, desktop Linux and macOS, PatchVault reads UniFiDeck v3’s `games.map` and `shortcuts_registry.json` for local Windows games. It requires matching shortcut IDs and an executable under the registered working directory. PatchVault uses the executable folder. Launch a game through Steam first to create its compatibility prefix. Linux uses UniFiDeck’s compatdata link. On macOS, select NotProton in Steam’s Compatibility settings before running Windows installers. Shortcut matches require review because a different store edition can have different files.
 
 ## One-click discovery
