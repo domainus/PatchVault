@@ -616,6 +616,7 @@ pub fn overlay_match(
     root: &Path,
     source: &Path,
     game: &SteamGame,
+    prior: Option<&InstallReceipt>,
 ) -> Result<Option<Vec<TrackedFile>>> {
     let mut files = Vec::new();
     for item in walkdir::WalkDir::new(source) {
@@ -637,9 +638,13 @@ pub fn overlay_match(
             return Ok(None);
         }
         let name = rel.to_string_lossy().replace('\\', "/");
+        if prior.is_some_and(|old| !old.files.iter().any(|f| f.relative_path == name)) {
+            return Ok(None);
+        }
         if game
             .installed_patches
             .iter()
+            .filter(|p| !prior.is_some_and(|old| old.patch_id == p.receipt.patch_id))
             .any(|p| p.receipt.files.iter().any(|f| f.relative_path == name))
         {
             return Err(PatchVaultError::InvalidInput(format!(
@@ -657,6 +662,9 @@ pub fn overlay_match(
             overwritten: false,
             original_sha256: None,
         });
+    }
+    if prior.is_some_and(|old| old.files.len() != files.len()) {
+        return Ok(None);
     }
     Ok((!files.is_empty()).then_some(files))
 }

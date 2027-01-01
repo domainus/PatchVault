@@ -92,7 +92,9 @@ pub fn install_patch(
     ));
     fs::create_dir_all(&stage_root)?;
 
-    let res = install_patch_staged(storage, game, &game_dir, patch, &stage_root);
+    let res = acquire_payload(storage, patch, &stage_root).and_then(|payload| {
+        install_patch_staged(payload, game, &game_dir, patch, &stage_root, false)
+    });
     let _ = fs::remove_dir_all(&stage_root);
     res
 }
@@ -107,14 +109,80 @@ struct AcquiredPayload {
     resolved_download: Option<PatchDownload>,
 }
 
-fn install_patch_staged(
+fn newer_overlay(old: &InstallReceipt, patch: &PatchEntry) -> bool {
+    let version = |v: &str| crate::github::version_numbers(v.strip_prefix('v').unwrap_or(v));
+    old.detected
+        && old.installer.is_none()
+        && old.patch_id == patch.id
+        && patch.sha256.as_ref().is_some_and(|hash| hash.len() == 64)
+        && patch.tags.iter().any(|t| t == "github-zip")
+        && patch.install_rules.python_installer.is_none()
+        && version(&patch.version)
+            .zip(version(&old.version))
+            .is_some_and(|(new, old)| new > old)
+        && matches!((&old.download, &patch.download),
+            (Some(PatchDownload::GithubRelease { owner, repo, .. }),
+             PatchDownload::GithubRelease { owner: o, repo: r, download_url: Some(url), .. })
+            if owner == o && repo == r && url.starts_with(&format!("https://github.com/{owner}/{repo}/releases/download/"))
+                && url.to_ascii_lowercase().ends_with(".zip"))
+}
+
+// Background checks only stage small, checksummed overlays. Never run setup or apply files.
+pub fn reconcile_update(
     storage: &Storage,
+    game: &SteamGame,
+    old: &InstallReceipt,
+    info: &mut PatchUpdateInfo,
+) {
+    let Some(patch) = &info.updated_patch else {
+        return;
+    };
+    if !newer_overlay(old, patch) || !patch.size_bytes.is_some_and(|n| n <= 32 * 1024 * 1024) {
+        return;
+    }
+    let cache = storage.downloads_cache_dir();
+    if fs::create_dir_all(&cache).is_err() {
+        return;
+    }
+    let Ok(stage) = tempfile::tempdir_in(cache) else {
+        return;
+    };
+    let Ok(payload) = acquire_payload(storage, patch, stage.path()) else {
+        return;
+    };
+    if let Ok(receipt) = install_patch_staged(
+        payload,
+        game,
+        Path::new(&game.install_path),
+        patch,
+        stage.path(),
+        true,
+    ) {
+        info.installed_version = receipt.version;
+        info.update_available = false;
+        info.reason = "Already installed. Verified files and updated tracking.".into();
+        info.updated_patch = None;
+    }
+}
+
+fn install_patch_staged(
+    acquired: AcquiredPayload,
     game: &SteamGame,
     game_dir: &Path,
     patch: &PatchEntry,
     stage_root: &Path,
+    verify_only: bool,
 ) -> Result<InstallReceipt> {
-    let acquired = acquire_payload(storage, patch, stage_root)?;
+    if verify_only
+        && !game
+            .installed_patches
+            .iter()
+            .any(|i| newer_overlay(&i.receipt, patch))
+    {
+        return Err(PatchVaultError::InvalidInput(
+            "Expected a GitHub overlay".into(),
+        ));
+    }
     let payload_path = acquired.path;
     if patch.source_kind == crate::models::PatchSourceKind::KaguraGames {
         if let Some(size) = patch.size_bytes {
@@ -171,7 +239,12 @@ fn install_patch_staged(
     }
     let extract_dir = stage_root.join("extracted");
     fs::create_dir_all(&extract_dir)?;
-    unpack_payload(&payload_path, &extract_dir)?;
+    if verify_only {
+        validate_zip(&payload_path, false)?;
+        extract_zip(&payload_path, &extract_dir)?;
+    } else {
+        unpack_payload(&payload_path, &extract_dir)?;
+    }
     if automatic || publisher_zip || neko {
         let mut total = 0u64;
         let mut seen = BTreeSet::new();
@@ -331,7 +404,7 @@ fn install_patch_staged(
             .join(format!("{}.json", sanitize_id(&patch.id)))
             .exists()
     {
-        if let Some(files) = crate::detection::overlay_match(game_dir, &source_root, game)? {
+        if let Some(files) = crate::detection::overlay_match(game_dir, &source_root, game, None)? {
             return save(
                 true,
                 files,
@@ -341,6 +414,40 @@ fn install_patch_staged(
         }
     }
     let detected = prior.filter(|i| i.receipt.detected);
+    if let Some(old) = detected.filter(|i| newer_overlay(&i.receipt, patch)) {
+        let dir = receipts_dir(game_dir);
+        let path = dir.join(format!("{}.json", sanitize_id(&patch.id)));
+        if !staged
+            && target_root == game_dir
+            && patch.install_rules.delete_files.is_empty()
+            && !game_dir.join(".patchvault").is_symlink()
+            && !dir.is_symlink()
+            && !path.is_symlink()
+            && !path.with_extension("tmp").is_symlink()
+        {
+            if let Some(files) =
+                crate::detection::overlay_match(game_dir, &source_root, game, Some(&old.receipt))?
+            {
+                let current: InstallReceipt = serde_json::from_slice(&fs::read(path)?)?;
+                if current.detected
+                    && current.version == old.receipt.version
+                    && current.patch_id == patch.id
+                {
+                    return save(
+                        true,
+                        files,
+                        patch.install_rules.dll_overrides.clone(),
+                        patch.install_rules.launch_options_hint.clone(),
+                    );
+                }
+            }
+        }
+    }
+    if verify_only {
+        return Err(PatchVaultError::InvalidInput(
+            "Release does not match installed files".into(),
+        ));
+    }
     if prior.is_some_and(|i| !i.receipt.detected && i.receipt.installer.is_some() != staged) {
         return Err(PatchVaultError::InvalidInput(
             "Patch changed between installer and overlay. Review the new release.".into(),
@@ -1428,6 +1535,10 @@ fn data_file(name: &str) -> bool {
 }
 
 fn validate_discovered_zip(path: &Path) -> Result<()> {
+    validate_zip(path, true)
+}
+
+fn validate_zip(path: &Path, data_only: bool) -> Result<()> {
     let mut zip = zip::ZipArchive::new(fs::File::open(path)?)
         .map_err(|e| PatchVaultError::Archive(e.to_string()))?;
     let mut total = 0u64;
@@ -1450,7 +1561,7 @@ fn validate_discovered_zip(path: &Path) -> Result<()> {
                 "Archive needs manual review".into(),
             ));
         }
-        if !file.is_dir() && !data_file(&name) {
+        if data_only && !file.is_dir() && !data_file(&name) {
             return Err(PatchVaultError::Archive(format!(
                 "Review {} before manual installation",
                 file.name()
@@ -1671,6 +1782,72 @@ mod tests {
         assert!(!browser_check(&headers));
         headers.insert("cf-mitigated", "challenge".parse().unwrap());
         assert!(browser_check(&headers));
+    }
+
+    #[test]
+    fn detected_github_update_only_adopts_an_exact_overlay() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("game");
+        fs::create_dir(&root).unwrap();
+        let mut game: SteamGame = serde_json::from_value(serde_json::json!({
+            "appid":42,"name":"Test","install_dir":"game","install_path":root,
+            "library_path":tmp.path(),"size_on_disk":1
+        }))
+        .unwrap();
+        let mut patch: PatchEntry = serde_json::from_value(serde_json::json!({
+            "id":"example","steam_appid":42,"game_title":"Test","patch_name":"Example",
+            "version":"v1.0.0","source_kind":"github_repo","tags":["github-zip"],
+            "download":{"kind":"github_release","owner":"test","repo":"game",
+            "download_url":"https://github.com/test/game/releases/download/latest/game.zip"}
+        }))
+        .unwrap();
+        let run = |game: &SteamGame, patch: &mut PatchEntry, content: &[u8], verify| {
+            let stage = TempDir::new().unwrap();
+            let path = stage.path().join("patch.zip");
+            let mut zip = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+            for name in ["script.rb", "second.dat"] {
+                zip.start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                zip.write_all(content).unwrap();
+            }
+            zip.finish().unwrap();
+            patch.sha256 = Some(sha256_file(&path).unwrap());
+            install_patch_staged(
+                AcquiredPayload {
+                    path,
+                    ..Default::default()
+                },
+                game,
+                &root,
+                patch,
+                stage.path(),
+                verify,
+            )
+        };
+        let first = root.join("script.rb");
+        let second = root.join("second.dat");
+        fs::write(&first, b"old").unwrap();
+        fs::write(&second, b"old").unwrap();
+        assert!(run(&game, &mut patch, b"old", false).unwrap().detected);
+        game.installed_patches = crate::steam::inspect_game_receipts(&root, None);
+        patch.version = "v1.0.1".into();
+        fs::write(&first, b"new").unwrap();
+        assert!(run(&game, &mut patch, b"new", true).is_err());
+        assert!(run(&game, &mut patch, b"new", false).is_err());
+        assert_eq!(fs::read(&second).unwrap(), b"old");
+        assert_eq!(
+            crate::steam::inspect_game_receipts(&root, None)[0]
+                .receipt
+                .version,
+            "v1.0.0"
+        );
+        fs::write(&second, b"new").unwrap();
+        let receipt = run(&game, &mut patch, b"new", true).unwrap();
+        assert!(receipt.detected);
+        assert_eq!(receipt.version, "v1.0.1");
+        assert!(crate::steam::inspect_game_receipts(&root, None)[0]
+            .modified_files
+            .is_empty());
     }
 
     #[test]

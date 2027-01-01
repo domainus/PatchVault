@@ -553,12 +553,16 @@ fn dispatch_rpc(
                     }
                 }
                 for inst in &game.installed_patches {
-                    results.push(check_patch_update(
+                    let mut check = check_patch_update(
                         storage,
                         game,
                         &inst.receipt,
                         &catalog.patches,
-                    ));
+                    );
+                    if !inst.modified_files.is_empty() {
+                        installer::reconcile_update(storage, game, &inst.receipt, &mut check);
+                    }
+                    results.push(check);
                 }
             }
             Ok(serde_json::to_value(results)?)

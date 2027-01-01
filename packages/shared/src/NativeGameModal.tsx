@@ -311,7 +311,11 @@ export const GamePatchModal: React.FC<{
     controller.bridge
       .checkUpdates(appid, false)
       .then((checks) => {
-        if (active) setLiveUpdates(Object.fromEntries(checks.map((c) => [c.patch_id, c])));
+        if (!active) return;
+        setLiveUpdates(Object.fromEntries(checks.map((c) => [c.patch_id, c])));
+        if (checks.some(c => installed.some(i => i.receipt.patch_id === c.patch_id && i.receipt.version !== c.installed_version))) {
+          void reload();
+        }
       })
       .catch((err) => {
         if (active) controller.notify("Could not check for updates", errText(err));

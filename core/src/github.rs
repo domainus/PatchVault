@@ -257,7 +257,7 @@ mod tests {
 }
 const PLUGIN_REPO: &str = "domainus/PatchVault";
 
-fn version_numbers(version: &str) -> Option<[u32; 3]> {
+pub(crate) fn version_numbers(version: &str) -> Option<[u32; 3]> {
     let mut parts = version.split('.');
     let mut result = [0; 3];
     for n in &mut result {
