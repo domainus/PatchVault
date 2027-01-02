@@ -18,9 +18,19 @@ function errText(err: unknown): string {
 }
 
 const layout = `
-.pv-game { overflow-wrap:anywhere; line-height:1.45; }
-.pv-game progress { display:block; width:100%; height:6px; margin:10px 0 18px; accent-color:var(--gpColor-Blue, #1a9fff); }
-.pv-game .pv-scroll { height:min(54vh,300px); overflow-y:auto; padding:5px 6px; margin:0 -6px; }
+.pv-game { overflow-wrap:anywhere; line-height:1.45; min-width:0; color:var(--se-text,inherit); font-family:var(--se-font,inherit); }
+.pv-game .pv-result > div { max-width:100%; }
+.pv-game .pv-result button, .pv-game .pv-actions button, .pv-game .pv-foot button {
+  max-width:100%; white-space:normal; height:auto; min-height:36px; line-height:1.3; padding-block:8px;
+}
+.pv-game .pv-tabs button > span { max-width:100%; justify-content:center; }
+.pv-game .pv-tabs button svg { flex:none; }
+.pv-game .pv-files { margin:8px 0; padding-inline-start:20px; font-size:var(--se-fs-base,14px); }
+.pv-game [role="alert"] { color:var(--se-text-strong,inherit); }
+.pv-game .pv-scroll { scrollbar-gutter:stable; }
+
+.pv-game progress { display:block; width:100%; height:6px; margin:10px 0 18px; accent-color:var(--se-accent,var(--gpColor-Blue, #1a9fff)); }
+.pv-game .pv-scroll { max-height:min(54vh,440px); overflow-y:auto; padding:5px 6px; }
 .pv-game .pv-tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:5px; margin-bottom:16px; }
 .pv-game .pv-tabs button, .pv-game .pv-actions button { min-width:0; width:auto; padding-inline:14px; min-height:36px; }
 .pv-game .pv-tabs button { padding-inline:4px; }
@@ -28,14 +38,14 @@ const layout = `
 .pv-game .pv-result { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
 .pv-game .pv-result > button { width:auto; min-width:100px; padding-inline:14px; flex-shrink:0; }
 .pv-game .pv-row + .pv-row { border-top:1px solid color-mix(in srgb,currentColor 15%,transparent); }
-.pv-game .pv-title { font-size:18px; color:inherit; font-weight:600; line-height:1.3; margin-bottom:5px; }
-.pv-game .pv-note { font-size:14px; margin-top:5px; }
+.pv-game .pv-title { font-size:var(--se-fs-lg,18px); color:var(--se-text-strong,inherit); font-weight:600; line-height:1.3; margin-bottom:5px; }
+.pv-game .pv-note { font-size:var(--se-fs-base,14px); color:var(--se-text-muted,inherit); margin-top:5px; }
 .pv-game .pv-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:14px; }
 .pv-game .pv-status { display:flex; gap:7px; align-items:center; font-weight:600; margin-bottom:8px; }
 .pv-game .pv-rule { margin:12px 0; height:1px; background:currentColor; opacity:.15; }
 .pv-game .pv-foot { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; }
 .pv-game .pv-foot button { width:auto; min-width:96px; padding-inline:14px; }
-.pv-game button:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
+.pv-game button:focus-visible { outline:2px solid var(--se-accent,currentColor); outline-offset:2px; }
 /* Leave room for Gaming Mode's persistent header and controller legend. */
 .GamepadMode .pv-game .pv-scroll { height:clamp(155px,calc(100vh - 312px),300px); }
 .GamepadMode .pv-game .pv-tabs { margin-bottom:6px; }
@@ -330,7 +340,7 @@ export const GamePatchModal: React.FC<{
   const kagura = discovery?.kagura_release;
   const parent = discovery?.parent;
   const available =
-    conflict || searching
+    searching
       ? []
       : [
           ...catalog,
@@ -339,6 +349,7 @@ export const GamePatchModal: React.FC<{
           ),
         ].filter(
           (p) =>
+            (!conflict || discovery?.repairs?.[p.id]) &&
             !installed.some(
               (i) => i.receipt.patch_id === p.id || (p.sha256 && p.sha256 === i.receipt.payload_sha256)
             )
@@ -608,6 +619,8 @@ export const GamePatchModal: React.FC<{
                       <DialogControlsSectionHeader>Available</DialogControlsSectionHeader>
                     )}
                     {available.map((patch) => {
+                      const files = discovery?.repairs?.[patch.id];
+                      const review = files && confirm === `repair:${patch.id}`;
                       const cat = patchCategoryLabel(patch);
                       const meta = [
                         cat,
@@ -622,12 +635,26 @@ export const GamePatchModal: React.FC<{
                         <PatchRow
                           key={patch.id}
                           label={patch.version === "direct" || patch.patch_name.includes(patch.version) ? patch.patch_name : `${patch.patch_name} (${patch.version})`}
-                          description={`${meta}${patch.description ? ` — ${patch.description}` : ""}`}
-                          childrenLayout="inline"
+                          description={files ? `${meta} · ${files.length} missing or different files` : `${meta}${patch.description ? ` — ${patch.description}` : ""}`}
+                          childrenLayout={review ? "below" : "inline"}
                         >
+                          {review && (
+                            <div>
+                              {patch.id === "gh-domainus-mgq-save-anywhere-patch" && (
+                                <p>Requires Final Chapter with RogueTranslations Complete Updated Patch v1.1.</p>
+                              )}
+                              PatchVault will back up existing files and apply the full release. Review the differences below.
+                              <ul className="pv-files">
+                                {files.slice(0, 20).map(name => <li key={name}>{name}</li>)}
+                                {files.length > 20 && <li>And {files.length - 20} more</li>}
+                              </ul>
+                              <DialogButton onClick={() => setConfirm("")}>Cancel</DialogButton>
+                            </div>
+                          )}
                           <DialogButtonPrimary
                             disabled={busy !== null}
                             onClick={() =>
+                              files && !review ? setConfirm(`repair:${patch.id}`) :
                               run(`Installing ${patch.patch_name}…`, async () => {
                                 const r = await controller.bridge.installPatch(appid, patch.id);
                                 changePage("Patches");
@@ -645,7 +672,7 @@ export const GamePatchModal: React.FC<{
                               })
                             }
                           >
-                            Install
+                            {files ? (review ? "Back up and repair" : "Review repair") : "Install"}
                           </DialogButtonPrimary>
                         </PatchRow>
                       );
@@ -655,7 +682,7 @@ export const GamePatchModal: React.FC<{
                         Checking patch sources for {game.name}…
                       </div>
                     )}
-                    {conflict && (
+                    {conflict && !available.length && !installed.length && (
                       <div role="alert">
                         Existing files may conflict with this patch. Review them before installing.
                       </div>

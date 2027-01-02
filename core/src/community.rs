@@ -27,12 +27,43 @@ fn matches(game: &SteamGame, patch: &PatchEntry) -> bool {
     if let Some(id) = patch.steam_appid.filter(|id| *id != 0) {
         return id == game.appid;
     }
+    if let Some(id) = &game.dlsite_id {
+        let text = format!("{} {}", patch.game_title, patch.description);
+        let ids = text
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .map(str::to_ascii_uppercase)
+            .filter(|s| {
+                s.strip_prefix("RJ")
+                    .is_some_and(|n| n.len() >= 6 && n.bytes().all(|b| b.is_ascii_digit()))
+            })
+            .collect::<Vec<_>>();
+        if !ids.is_empty() {
+            return ids.contains(id);
+        }
+        if patch.game_title == "mgq-save-anywhere-patch" {
+            return id == "RJ115697";
+        }
+    }
     title_matches(&game.name, &patch.game_title, &patch.description)
 }
 
 fn title_matches(title: &str, repo: &str, description: &str) -> bool {
     let project = normalize(repo);
     let game_title = normalize(title);
+    // The Final Chapter executable also hosts the converted trilogy.
+    if project == "mgqsaveanywherepatch"
+        && matches!(
+            game_title.as_str(),
+            "monmusuquestfinalchapterlossmeansvampdevour"
+                | "monmusuquestfinalchapter"
+                | "monstergirlquestfinalchapter"
+                | "monstergirlquestpart3"
+                | "mgq3"
+                | "もんむすくえすと終章"
+        )
+    {
+        return true;
+    }
     // A publisher may use an acronym in the repo and the full edition in its description.
     let lower = description.to_lowercase();
     if let Some((_, target)) = lower.rsplit_once(" for ") {
@@ -235,6 +266,28 @@ pub fn discover(
 mod tests {
     use super::*;
     #[test]
+    fn dlsite_id_survives_renames_and_rejects_other_editions() {
+        let mut game: SteamGame = serde_json::from_value(serde_json::json!({
+            "appid":3986465771u32, "name":"Renamed", "dlsite_id":"RJ115697",
+            "install_dir":"game","install_path":"game","library_path":"lib","size_on_disk":0
+        }))
+        .unwrap();
+        let mut patch: PatchEntry = serde_json::from_value(serde_json::json!({
+            "id":"sample", "game_title":"other-patch", "patch_name":"Sample",
+            "source_kind":"github_repo", "description":"Patch for another title (rj115697)",
+            "download":{"kind":"github_release","owner":"test","repo":"sample"}
+        }))
+        .unwrap();
+        assert!(matches(&game, &patch));
+        patch.game_title = "mgq-save-anywhere-patch".into();
+        patch.description.clear();
+        assert!(matches(&game, &patch));
+        game.name = "MGQ3".into();
+        game.dlsite_id = Some("RJ1156970".into());
+        assert!(!matches(&game, &patch));
+    }
+
+    #[test]
     fn abbreviated_repo_preserves_edition() {
         let repo = "mgq-save-anywhere-patch";
         let desc = "Patcher for Monster Girl Quest! Complete Trilogy (English)";
@@ -244,6 +297,15 @@ mod tests {
             desc
         ));
         assert!(title_matches("MGQ", repo, desc));
+        for title in [
+            "Monmusu Quest! Final Chapter: Loss Means Vamp Devour",
+            "MGQ3",
+            "Monster Girl Quest! Part 3",
+            "もんむす・くえすと！終章",
+        ] {
+            assert!(title_matches(title, repo, desc));
+        }
+        assert!(!title_matches("Monster Girl Quest! Part 2", repo, desc));
         assert!(!title_matches("Monster Girl Quest! Part 1", repo, desc));
         assert!(!title_matches("Monster Girl Quest! Paradox", repo, desc));
     }

@@ -338,15 +338,18 @@ fn matches(
                 .into(),
         )
     };
-    if present != entries.len() {
+    if !github_zip && present != entries.len() {
         return Err(conflict());
     }
+    let mut different = vec![];
     let mut files = vec![];
     for e in entries {
-        let mut f = fs::File::open(root.join(&e.name))?;
-        if f.metadata()?.len() != e.size {
-            return Err(conflict());
+        let path = root.join(&e.name);
+        if !path.is_file() || path.metadata()?.len() != e.size {
+            different.push(e.name.clone());
+            continue;
         }
+        let mut f = fs::File::open(path)?;
         let mut sha = Sha256::new();
         let mut crc = crc32fast::Hasher::new();
         let mut buf = [0; 65536];
@@ -359,7 +362,8 @@ fn matches(
             crc.update(&buf[..n]);
         }
         if crc.finalize() != e.crc {
-            return Err(conflict());
+            different.push(e.name.clone());
+            continue;
         }
         files.push(TrackedFile {
             relative_path: e.name.clone(),
@@ -368,6 +372,17 @@ fn matches(
             original_sha256: None,
             installed_sha256: Some(hex::encode(sha.finalize())),
         });
+    }
+    if !different.is_empty() {
+        if github_zip
+            && files.iter().any(|f| {
+                !f.relative_path.eq_ignore_ascii_case("game.ini")
+                    && !f.relative_path.to_lowercase().ends_with(".txt")
+            })
+        {
+            return Err(PatchVaultError::PartialOverlay(different));
+        }
+        return Err(conflict());
     }
     Ok(Some(files))
 }
@@ -487,6 +502,15 @@ pub fn inspect(
             Ok(true) => return (true, false),
             Ok(false) => (),
             Err(e) => {
+                if let PatchVaultError::PartialOverlay(files) = &e {
+                    conflict = true;
+                    if p.sha256.is_some()
+                        && matches!(p.download, PatchDownload::GithubRelease { .. })
+                    {
+                        report.repairs.insert(p.id.clone(), files.clone());
+                        continue;
+                    }
+                }
                 conflict |= matches!(e, PatchVaultError::InvalidInput(_));
                 report
                     .warnings
@@ -547,7 +571,14 @@ mod tests {
         assert!(matches(root, &mut entries, true).unwrap().is_none());
         assert!(matches(root, &mut entries, false).is_err());
         fs::write(root.join("patch.dll"), b"x").unwrap();
-        assert!(matches(root, &mut entries, true).is_err());
+        assert!(matches!(matches(root, &mut entries, true),
+            Err(PatchVaultError::PartialOverlay(names)) if names == ["Game.ini", "options.rb"]));
+        fs::write(root.join("patch.dll"), b"z").unwrap();
+        assert!(matches!(
+            matches(root, &mut entries, true),
+            Err(PatchVaultError::InvalidInput(_))
+        ));
+        fs::write(root.join("patch.dll"), b"x").unwrap();
         fs::write(root.join("Game.ini"), b"x").unwrap();
         fs::write(root.join("options.rb"), b"x").unwrap();
         assert_eq!(matches(root, &mut entries, true).unwrap().unwrap().len(), 3);

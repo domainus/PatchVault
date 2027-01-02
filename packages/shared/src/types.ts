@@ -269,6 +269,7 @@ export interface Discovery {
   parent?: { name: string; appid: string } | null;
   portals?: { publisher: string; url: string; instructions?: boolean }[];
   local_conflict?: boolean;
+  repairs?: Record<string, string[]>;
   detected?: boolean;
   appid: number;
   title: string;

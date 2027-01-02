@@ -450,6 +450,8 @@ pub struct SteamGame {
     pub install_path: String,
     pub library_path: String,
     pub buildid: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dlsite_id: Option<String>,
     pub size_on_disk: u64,
     #[serde(default)]
     pub installed_patches: Vec<InstalledPatchStatus>,

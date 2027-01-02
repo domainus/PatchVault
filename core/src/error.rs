@@ -2,6 +2,8 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum PatchVaultError {
+    #[error("Some files match this release. Review the missing or different files before repairing.")]
+    PartialOverlay(Vec<String>),
     #[error("GitHub API rate limit reached")]
     GithubLimit,
     #[error("I/O error: {0}")]

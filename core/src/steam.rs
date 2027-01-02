@@ -355,6 +355,7 @@ pub fn scan_installed_games(steam_root: &Path) -> Result<Vec<SteamGame>> {
                 install_path: install_path.to_string_lossy().to_string(),
                 library_path: lib.to_string_lossy().to_string(),
                 buildid,
+                dlsite_id: None,
                 size_on_disk,
                 installed_patches,
                 available_patches: Vec::new(),

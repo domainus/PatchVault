@@ -66,6 +66,7 @@ pub fn append(root: &Path, steam: &Path, games: &mut Vec<SteamGame>, seen: &mut 
             install_path: path.to_string_lossy().into_owned(),
             library_path: steam.to_string_lossy().into_owned(),
             buildid: None,
+            dlsite_id: key.strip_prefix("dlsite:").map(str::to_ascii_uppercase),
             size_on_disk: 0,
             installed_patches: inspect_game_receipts(path, None),
             available_patches: vec![],
@@ -91,12 +92,13 @@ mod tests {
         fs::create_dir(&game).unwrap();
         let exe = game.join("Game.exe");
         fs::write(&exe, b"test").unwrap();
-        fs::write(root.join("games.map"),format!("dlsite:1={}\t{}\t-10\nxcloud:2=xcloud\thttps://example.com\t-9\ngog:3={}\t{}\t-12\n",exe.display(),root.display(),exe.display(),root.display())).unwrap();
-        fs::write(root.join("shortcuts_registry.json"),r#"{"dlsite:1":{"title":"Example","appid":-10,"appid_unsigned":4294967286},"gog:3":{"title":"Wrong","appid":-11,"appid_unsigned":4294967285}}"#).unwrap();
+        fs::write(root.join("games.map"),format!("dlsite:RJ115697={}\t{}\t-10\nxcloud:2=xcloud\thttps://example.com\t-9\ngog:3={}\t{}\t-12\n",exe.display(),root.display(),exe.display(),root.display())).unwrap();
+        fs::write(root.join("shortcuts_registry.json"),r#"{"dlsite:RJ115697":{"title":"Example","appid":-10,"appid_unsigned":4294967286},"gog:3":{"title":"Wrong","appid":-11,"appid_unsigned":4294967285}}"#).unwrap();
         let mut games = vec![];
         append(root, root, &mut games, &mut BTreeSet::new());
         assert_eq!(games.len(), 1);
         assert_eq!(games[0].appid, 4294967286);
+        assert_eq!(games[0].dlsite_id.as_deref(), Some("RJ115697"));
         assert_eq!(
             Path::new(&games[0].install_path),
             game.canonicalize().unwrap()

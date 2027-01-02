@@ -22,6 +22,8 @@ pub struct Discovery {
     pub parent: Option<crate::store::Parent>,
     #[serde(default)]
     pub portals: Vec<crate::store::Portal>,
+    #[serde(skip_deserializing, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub repairs: std::collections::BTreeMap<String, Vec<String>>,
     pub patches: Vec<PatchEntry>,
     review: Vec<ArchiveOrgPatchFile>,
     #[serde(default)]
@@ -199,7 +201,7 @@ fn cache(storage: &Storage, appid: u32) -> std::path::PathBuf {
     storage
         .data_dir
         .join("cache")
-        .join(format!("discovery-v5-{appid}.json"))
+        .join(format!("discovery-v6-{appid}.json"))
 }
 
 pub fn cached(storage: &Storage, game: &SteamGame) -> Option<Discovery> {
@@ -237,6 +239,7 @@ pub fn discover(storage: &Storage, game: &SteamGame, refresh: bool) -> Result<Di
         kagura: None,
         parent: None,
         portals: vec![],
+        repairs: Default::default(),
         patches: vec![],
         review: vec![],
         warnings: vec![],
@@ -463,6 +466,7 @@ mod tests {
             kagura: None,
             parent: None,
             portals: vec![],
+            repairs: Default::default(),
             patches: vec![],
             review: vec![],
             warnings: vec![],

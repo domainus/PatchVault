@@ -1249,6 +1249,7 @@ mod tests {
             install_path: "/games/Saya".into(),
             library_path: "/games".into(),
             buildid: None,
+            dlsite_id: None,
             size_on_disk: 0,
             installed_patches: vec![],
             available_patches: vec![],
